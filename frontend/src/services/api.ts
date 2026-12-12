@@ -290,13 +290,17 @@ export async function request<T>(path: string, init: RequestInit = {}, retried =
   }
 
   if (!response.ok || !body?.success) {
-    const message =
-      body?.message ??
-      body?.error?.details ??
-      (response.status >= 500
-        ? 'Erro interno no servidor da API. Tente novamente em instantes.'
-        : 'Não foi possível concluir a operação.')
-    throw new ApiError(message, response.status, body?.error?.code, body?.error?.details)
+    const details = body?.error?.details?.trim()
+    const baseMessage = body?.message?.trim()
+    let message: string
+    if (response.status >= 500) {
+      message = baseMessage || 'Erro interno no servidor da API. Tente novamente em instantes.'
+    } else if (baseMessage && details && baseMessage !== details) {
+      message = `${baseMessage}: ${details}`
+    } else {
+      message = details || baseMessage || 'Não foi possível concluir a operação.'
+    }
+    throw new ApiError(message, response.status, body?.error?.code, details)
   }
 
   return body.data as T
@@ -540,6 +544,24 @@ export function createLog(payload: {
   liked: boolean
 }) {
   return createReadingLog(payload)
+}
+
+export function updateReadingLog(
+  logId: string,
+  payload: {
+    bookId: string
+    rating: number
+    reviewText?: string
+    readDate?: string
+    isReread?: boolean
+    containsSpoilers: boolean
+    liked?: boolean
+  },
+) {
+  return request<unknown>(`/api/v1/logs/${encodeURIComponent(logId)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
 }
 
 export function likeLog(logId: string) {

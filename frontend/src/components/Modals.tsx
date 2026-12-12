@@ -236,6 +236,7 @@ interface BookDetailModalProps {
     bookId: string,
     updates: {
       currentPage?: number;
+      totalPages?: number;
       status?: BookStatus;
       rating?: number;
       reviewText?: string;
@@ -283,7 +284,10 @@ export function BookDetailModal({
     };
   }, [book.id, onLoadDetails]);
 
-  const effectiveTotalPages = details?.pageCount || book.totalPages || 200;
+  const effectiveTotalPages = Math.max(
+    1,
+    Math.round(Number(details?.pageCount || book.totalPages || 200)),
+  );
   const effectiveSynopsis = details?.description || book.synopsis;
   const effectivePublisher = details?.publisher || book.publisher;
   const effectiveYear = details?.publishYear ?? book.year;
@@ -295,19 +299,27 @@ export function BookDetailModal({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    const trimmedNote = noteText.trim();
+    const trimmedReview = reviewText.trim();
+
+    if (trimmedReview && rating < 0.5) {
+      setError('Selecione ao menos 0.5 estrela antes de publicar uma resenha pública no diário.');
+      return;
+    }
+
     setSaving(true);
     setError(null);
     try {
-      const nextPage = clampNumber(Number(pageInput) || 0, 0, effectiveTotalPages);
+      const nextPage = Math.round(clampNumber(Number(pageInput) || 0, 0, effectiveTotalPages));
       const finalPage = status === 'finished' ? effectiveTotalPages : nextPage;
-      const trimmedNote = noteText.trim();
-      const trimmedReview = reviewText.trim();
+      const shouldSendLog = rating >= 0.5 && (rating !== book.rating || Boolean(trimmedReview));
 
       await onUpdateProgress(book.id, {
         currentPage: finalPage,
+        totalPages: effectiveTotalPages,
         status,
-        rating,
-        reviewText: trimmedReview || undefined,
+        rating: shouldSendLog ? rating : undefined,
+        reviewText: shouldSendLog && trimmedReview ? trimmedReview : undefined,
       });
 
       if (trimmedNote) {
@@ -464,7 +476,7 @@ export function BookDetailModal({
           </div>
         </div>
 
-        {rating > 0 && (
+        {(rating > 0 || reviewText.trim().length > 0) && (
           <div className="flex flex-col gap-1.5">
             <label htmlFor="detail-review" className="text-[12px] font-medium">
               Resenha pública no diário (opcional)
@@ -474,10 +486,18 @@ export function BookDetailModal({
               rows={2}
               maxLength={VALIDATION_LIMITS.REVIEW_MAX}
               value={reviewText}
-              onChange={(e) => setReviewText(e.target.value)}
+              onChange={(e) => {
+                setReviewText(e.target.value);
+                if (error) setError(null);
+              }}
               placeholder="Compartilhe sua impressão no feed..."
               className="px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[14px]"
             />
+            {rating < 0.5 && (
+              <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Selecione ao menos 0.5 estrela para publicar a resenha no diário.
+              </p>
+            )}
           </div>
         )}
 

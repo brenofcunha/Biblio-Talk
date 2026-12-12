@@ -31,6 +31,7 @@ import {
   unlikeLog,
   updateAnnualChallenge,
   updateNote,
+  updateReadingLog,
   updateShelf,
   updateUserProfile,
   type AnnualChallenge,
@@ -94,6 +95,21 @@ function extractNoteType(note: ApiReadingNote): NoteType {
 
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function normalizeIsoDate(value?: string | null): string | undefined {
+  if (!value) return undefined;
+  const trimmed = value.trim();
+  const match = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : undefined;
+}
+
+function normalizeLogRating(rating?: number | null): number | null {
+  if (rating === null || rating === undefined) return null;
+  const numeric = Number(rating);
+  if (!Number.isFinite(numeric) || numeric < 0.5) return null;
+  const clamped = clampNumber(numeric, 0.5, 5);
+  return Math.round(clamped * 2) / 2;
 }
 
 async function fetchAnnualChallengeSafe(
@@ -660,8 +676,17 @@ export function useBiblioStore(authActionToken: string) {
       currentPage: number,
       totalPages: number,
     ): Promise<ApiReadingSession | null> => {
-      const existing = apiSessions.find((s) => s.bookId === bookId);
+      const cleanBookId = bookId.trim();
+      if (!cleanBookId) return null;
+
+      const existing = apiSessions.find((s) => s.bookId === cleanBookId);
       const apiStatus = uiStatusToSession(status);
+      const safeTotalPages = Math.max(1, Math.round(Number(totalPages) || 200));
+      const safeCurrentPage = Math.round(
+        clampNumber(Number(currentPage) || 0, 0, safeTotalPages),
+      );
+      const effectiveTotalPages = Math.max(safeTotalPages, safeCurrentPage);
+
       if (existing) {
         if (existing.status !== apiStatus) {
           const updated = await request<ApiReadingSession>(
@@ -677,15 +702,21 @@ export function useBiblioStore(authActionToken: string) {
         return existing;
       }
 
+      // Avoid creating a reading session when book is only on "want_to_read" with no page progress
+      if (apiStatus === 'want_to_read' && safeCurrentPage === 0) {
+        return null;
+      }
+
+      const today = todayIsoDate();
       const created = await request<ApiReadingSession>('/api/v1/reading-sessions/', {
         method: 'POST',
         body: JSON.stringify({
-          bookId,
+          bookId: cleanBookId,
           status: apiStatus,
-          currentPage: Math.max(0, currentPage),
-          totalPages: totalPages > 0 ? totalPages : undefined,
-          startedAt: apiStatus === 'reading' ? todayIsoDate() : undefined,
-          finishedAt: apiStatus === 'read' ? todayIsoDate() : undefined,
+          currentPage: safeCurrentPage,
+          totalPages: effectiveTotalPages,
+          startedAt: apiStatus === 'reading' ? today : undefined,
+          finishedAt: apiStatus === 'read' ? today : undefined,
           isReread: false,
         }),
       });
@@ -754,6 +785,7 @@ export function useBiblioStore(authActionToken: string) {
       bookId: string,
       updates: {
         currentPage?: number;
+        totalPages?: number;
         status?: BookStatus;
         rating?: number;
         reviewText?: string;
@@ -765,13 +797,18 @@ export function useBiblioStore(authActionToken: string) {
       setApiError(null);
       const target = books.find((b) => b.id === bookId);
       const cached = bookMapRef.current[bookId];
-      const totalPages = target?.totalPages ?? cached?.pageCount ?? 200;
+      const rawTotalPages =
+        (updates.totalPages && updates.totalPages > 0 ? updates.totalPages : undefined) ??
+        (target?.totalPages && target.totalPages > 0 ? target.totalPages : undefined) ??
+        (cached?.pageCount && cached.pageCount > 0 ? cached.pageCount : undefined) ??
+        200;
+      const totalPages = Math.max(1, Math.round(rawTotalPages));
 
       const nextStatus: BookStatus = updates.status ?? target?.status ?? 'reading';
       let nextPage =
         updates.currentPage !== undefined
-          ? clampNumber(updates.currentPage, 0, totalPages)
-          : (target?.currentPage ?? 0);
+          ? Math.round(clampNumber(Number(updates.currentPage) || 0, 0, totalPages))
+          : Math.round(clampNumber(target?.currentPage ?? 0, 0, totalPages));
 
       if (nextStatus === 'finished' && updates.currentPage === undefined) {
         nextPage = totalPages;
@@ -782,74 +819,130 @@ export function useBiblioStore(authActionToken: string) {
           ? 'finished'
           : nextStatus;
 
+      const trimmedReview = updates.reviewText?.trim() ?? '';
+      const normalizedRating = normalizeLogRating(updates.rating);
+      if (trimmedReview && normalizedRating === null) {
+        throw new Error(
+          'Selecione ao menos 0.5 estrela para publicar uma resenha pública no diário.',
+        );
+      }
+
       // 1. Update shelf in API
       await updateShelf(bookId, uiStatusToShelf(resolvedStatus));
 
-      // 2. Ensure / update reading session & record page progress
-      const session = await ensureReadingSession(bookId, resolvedStatus, nextPage, totalPages).catch(
-        () => null,
-      );
+      // 2. Ensure / update reading session & record page progress only when needed
+      const existingSession = apiSessions.find((s) => s.bookId === bookId);
+      const apiSessionStatus = uiStatusToSession(resolvedStatus);
+      const shouldSyncSession =
+        Boolean(existingSession) || nextPage > 0 || resolvedStatus !== 'want_to_read';
 
-      if (session) {
-        const delta = Math.max(1, nextPage - (target?.currentPage ?? session.currentPage ?? 0));
-        if (nextPage !== session.currentPage) {
-          await request<ApiReadingProgress>(
-            `/api/v1/reading-sessions/${encodeURIComponent(session.id)}/progress`,
-            {
-              method: 'POST',
-              body: JSON.stringify({
-                date: todayIsoDate(),
-                currentPage: nextPage,
-                pagesRead: delta,
-              }),
-            },
-          ).catch(() => undefined);
-        }
+      if (shouldSyncSession) {
+        const session = await ensureReadingSession(bookId, resolvedStatus, nextPage, totalPages);
 
-        const updatedSession = await request<ApiReadingSession>(
-          `/api/v1/reading-sessions/${encodeURIComponent(session.id)}`,
-          {
-            method: 'PUT',
-            body: JSON.stringify({
-              bookId,
-              status: uiStatusToSession(resolvedStatus),
-              currentPage: nextPage,
-              totalPages,
-              finishedAt: resolvedStatus === 'finished' ? todayIsoDate() : undefined,
-              isReread: session.isReread,
-            }),
-          },
-        ).catch(() => null);
+        if (session) {
+          const previousPage = target?.currentPage ?? session.currentPage ?? 0;
+          const delta = Math.max(1, Math.round(nextPage - previousPage));
+          if (nextPage !== session.currentPage) {
+            await request<ApiReadingProgress>(
+              `/api/v1/reading-sessions/${encodeURIComponent(session.id)}/progress`,
+              {
+                method: 'POST',
+                body: JSON.stringify({
+                  date: todayIsoDate(),
+                  currentPage: nextPage,
+                  pagesRead: delta,
+                }),
+              },
+            ).catch(() => undefined);
+          }
 
-        if (updatedSession) {
-          setApiSessions((prev) =>
-            prev.map((s) => (s.id === updatedSession.id ? updatedSession : s)),
-          );
+          const effectiveTotalPages = Math.max(totalPages, nextPage);
+          const sessionNeedsUpdate =
+            session.status !== apiSessionStatus ||
+            session.currentPage !== nextPage ||
+            (session.totalPages ?? 0) !== effectiveTotalPages;
+
+          if (sessionNeedsUpdate) {
+            const today = todayIsoDate();
+            const existingStart = normalizeIsoDate(session.startedAt);
+            const startedAt =
+              existingStart ?? (apiSessionStatus === 'reading' ? today : undefined);
+            const finishedAt =
+              apiSessionStatus === 'read'
+                ? startedAt && today < startedAt
+                  ? startedAt
+                  : today
+                : undefined;
+
+            const updatedSession = await request<ApiReadingSession>(
+              `/api/v1/reading-sessions/${encodeURIComponent(session.id)}`,
+              {
+                method: 'PUT',
+                body: JSON.stringify({
+                  bookId,
+                  status: apiSessionStatus,
+                  currentPage: nextPage,
+                  totalPages: effectiveTotalPages,
+                  startedAt,
+                  finishedAt,
+                  isReread: Boolean(session.isReread),
+                }),
+              },
+            );
+
+            if (updatedSession) {
+              setApiSessions((prev) =>
+                prev.map((s) => (s.id === updatedSession.id ? updatedSession : s)),
+              );
+            }
+          }
         }
       }
 
-      // 3. Create reading log if user rated or wrote a review
-      if ((updates.rating && updates.rating > 0) || updates.reviewText?.trim()) {
-        const ratingValue = clampNumber(
-          updates.rating && updates.rating > 0 ? updates.rating : 5,
-          1,
-          5,
+      // 3. Create or update reading log only when there is a valid rating (0.5 - 5.0)
+      const previousRating = normalizeLogRating(target?.rating);
+      const ratingChanged = normalizedRating !== null && normalizedRating !== previousRating;
+      const shouldWriteLog =
+        normalizedRating !== null && (ratingChanged || Boolean(trimmedReview));
+
+      if (shouldWriteLog) {
+        const today = todayIsoDate();
+        const existingTodayLog = logs.find(
+          (l) => l.bookId === bookId && normalizeIsoDate(l.readDate) === today,
         );
-        await createReadingLog({
-          bookId,
-          rating: ratingValue,
-          reviewText: updates.reviewText?.trim() || undefined,
-          readDate: todayIsoDate(),
-          containsSpoilers: Boolean(updates.containsSpoilers),
-          liked: Boolean(updates.liked),
-        });
+
+        if (existingTodayLog) {
+          await updateReadingLog(existingTodayLog.id, {
+            bookId,
+            rating: normalizedRating,
+            reviewText: trimmedReview || existingTodayLog.reviewText || undefined,
+            readDate: today,
+            isReread: existingTodayLog.isReread,
+            containsSpoilers: Boolean(updates.containsSpoilers),
+            liked: Boolean(updates.liked),
+          });
+        } else {
+          await createReadingLog({
+            bookId,
+            rating: normalizedRating,
+            reviewText: trimmedReview || undefined,
+            readDate: today,
+            containsSpoilers: Boolean(updates.containsSpoilers),
+            liked: Boolean(updates.liked),
+          });
+          // Backend POST /api/v1/logs/ sets shelf to 'read'; restore chosen shelf if different
+          if (resolvedStatus !== 'finished') {
+            await updateShelf(bookId, uiStatusToShelf(resolvedStatus)).catch(() => undefined);
+          }
+        }
+
         trackUsageEvent({
           event_name: 'reading_log_created',
           screen: 'book_detail',
           user_id: user.id,
           metadata: {
             book_id: bookId,
-            rating: ratingValue,
+            rating: normalizedRating,
             shelf_status: uiStatusToShelf(resolvedStatus),
           },
         });
@@ -876,11 +969,12 @@ export function useBiblioStore(authActionToken: string) {
           book_id: bookId,
           status: resolvedStatus,
           current_page: nextPage,
-          rating: updates.rating ?? target?.rating ?? 0,
+          rating: normalizedRating ?? target?.rating ?? 0,
         },
       });
     },
     [
+      apiSessions,
       books,
       challenge,
       currentYear,
@@ -1182,14 +1276,35 @@ export function useBiblioStore(authActionToken: string) {
       setApiError(null);
       const apiShelfStatus = uiStatusToShelf(input.shelfStatus);
 
-      await createReadingLog({
-        bookId: input.book.id,
-        rating: clampNumber(input.rating, 1, 5),
-        readDate: input.readDate || todayIsoDate(),
-        reviewText: input.reviewText?.trim() || undefined,
-        containsSpoilers: input.containsSpoilers,
-        liked: input.liked,
-      });
+      const normalizedRating = normalizeLogRating(input.rating);
+      if (normalizedRating === null) {
+        throw new Error('Selecione uma avaliação entre 0.5 e 5.0 estrelas para registrar o log.');
+      }
+      const targetReadDate = normalizeIsoDate(input.readDate) || todayIsoDate();
+      const existingLog = logs.find(
+        (l) => l.bookId === input.book.id && normalizeIsoDate(l.readDate) === targetReadDate,
+      );
+
+      if (existingLog) {
+        await updateReadingLog(existingLog.id, {
+          bookId: input.book.id,
+          rating: normalizedRating,
+          readDate: targetReadDate,
+          reviewText: input.reviewText?.trim() || undefined,
+          isReread: existingLog.isReread,
+          containsSpoilers: input.containsSpoilers,
+          liked: input.liked,
+        });
+      } else {
+        await createReadingLog({
+          bookId: input.book.id,
+          rating: normalizedRating,
+          readDate: targetReadDate,
+          reviewText: input.reviewText?.trim() || undefined,
+          containsSpoilers: input.containsSpoilers,
+          liked: input.liked,
+        });
+      }
 
       await updateShelf(input.book.id, apiShelfStatus);
 
@@ -1232,7 +1347,7 @@ export function useBiblioStore(authActionToken: string) {
       await refreshLibraryData(user);
       void loadFeed(feedMode, false);
     },
-    [ensureReadingSession, feedMode, loadFeed, refreshLibraryData, user],
+    [ensureReadingSession, feedMode, loadFeed, logs, refreshLibraryData, user],
   );
 
   const updateGoals = useCallback(
