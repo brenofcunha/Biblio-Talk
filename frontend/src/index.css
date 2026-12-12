@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-light-primary: #134235;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #2D5A4C;
+  --color-light-on-primary-container: #A0CFBE;
+  --color-light-secondary: #51625B;
+  --color-light-on-secondary: #FFFFFF;
+  --color-light-secondary-container: #D1E4DB;
+  --color-light-on-secondary-container: #13231D;
+  --color-light-tertiary: #5A2F29;
+  --color-light-on-tertiary: #FFFFFF;
+  --color-light-tertiary-container: #75453F;
+  --color-light-on-tertiary-container: #F7B6AD;
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+  --color-light-error-container: #FFDAD6;
+  --color-light-on-error-container: #93000A;
+  --color-light-background: #F9FAF7;
+  --color-light-on-background: #1A1C1B;
+  --color-light-surface: #F9FAF7;
+  --color-light-surface-dim: #D9DAD8;
+  --color-light-surface-bright: #F9FAF7;
+  --color-light-surface-container-lowest: #FFFFFF;
+  --color-light-surface-container-low: #F3F4F1;
+  --color-light-surface-container: #EDEEEB;
+  --color-light-surface-container-high: #E8E8E6;
+  --color-light-surface-container-highest: #E2E3E0;
+  --color-light-on-surface: #1A1C1B;
+  --color-light-surface-variant: #DCE4DF;
+  --color-light-on-surface-variant: #404945;
+  --color-light-outline: #717975;
+  --color-light-outline-variant: #C0C8C3;
+  --color-light-inverse-surface: #2E312F;
+  --color-light-inverse-on-surface: #F0F1EE;
+  --color-light-inverse-primary: #A1D1BF;
+
+  --color-dark-primary: #A1D1BF;
+  --color-dark-on-primary: #04382B;
+  --color-dark-primary-container: #2D5A4C;
+  --color-dark-on-primary-container: #A0CFBE;
+  --color-dark-secondary: #B8CBC2;
+  --color-dark-on-secondary: #23342E;
+  --color-dark-secondary-container: #3C4D46;
+  --color-dark-on-secondary-container: #E2F5EC;
+  --color-dark-tertiary: #F8B7AE;
+  --color-dark-on-tertiary: #4D2520;
+  --color-dark-tertiary-container: #75453F;
+  --color-dark-on-tertiary-container: #FFDAD5;
+  --color-dark-error: #FFB4AB;
+  --color-dark-on-error: #690005;
+  --color-dark-error-container: #93000A;
+  --color-dark-on-error-container: #FFDAD6;
+  --color-dark-background: #111413;
+  --color-dark-on-background: #E2E3E0;
+  --color-dark-surface: #111413;
+  --color-dark-surface-dim: #111413;
+  --color-dark-surface-bright: #373A38;
+  --color-dark-surface-container-lowest: #0C0F0E;
+  --color-dark-surface-container-low: #1A1C1B;
+  --color-dark-surface-container: #1E201F;
+  --color-dark-surface-container-high: #282A29;
+  --color-dark-surface-container-highest: #333534;
+  --color-dark-on-surface: #E2E3E0;
+  --color-dark-surface-variant: #404945;
+  --color-dark-on-surface-variant: #C0C8C3;
+  --color-dark-outline: #8A938E;
+  --color-dark-outline-variant: #404945;
+  --color-dark-inverse-surface: #E2E3E0;
+  --color-dark-inverse-on-surface: #2E312F;
+  --color-dark-inverse-primary: #3A6758;
+
+  --font-display: "Crimson Pro", Georgia, serif;
+  --font-headline: "Crimson Pro", Georgia, serif;
+  --font-title: "Commissioner", system-ui, sans-serif;
+  --font-body: "Commissioner", system-ui, sans-serif;
+  --font-label: "Commissioner", system-ui, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-body);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .material-symbols-outlined {
+    display: inline-block;
+    width: 1em;
+    height: 1em;
+    line-height: 1 !important;
+    box-sizing: content-box;
+    overflow: hidden;
+    white-space: nowrap;
+    direction: ltr;
+    vertical-align: middle;
+    user-select: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+}
