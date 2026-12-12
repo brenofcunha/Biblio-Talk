@@ -1,0 +1,620 @@
+const RAW_API_URL = (import.meta.env.VITE_API_URL ?? '').trim()
+const API_URL = RAW_API_URL.replace(/\/+$/, '')
+const TOKEN_KEY = 'biblio-talk-token'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly details?: string
+
+  constructor(message: string, status: number, code?: string, details?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+    this.details = details
+  }
+}
+
+function getApiBaseUrl(): string {
+  if (!API_URL) {
+    throw new ApiError(
+      'Configuração ausente: defina VITE_API_URL no arquivo .env do frontend.',
+      0,
+      'missingApiUrl',
+    )
+  }
+  return API_URL
+}
+
+function decodeTokenPayload(token: string) {
+  const encoded = token.split('.')[1]
+  if (!encoded) throw new Error('Token JWT inválido')
+  const normalized = encoded.replace(/-/g, '+').replace(/_/g, '/')
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
+  return JSON.parse(atob(padded)) as { exp?: number }
+}
+
+export type User = {
+  id: string
+  username: string
+  displayName?: string
+  email?: string
+  bio?: string | null
+  avatarUrl?: string | null
+  bannerUrl?: string | null
+  location?: string | null
+  top4BookIds?: string[]
+}
+
+export type PrivacySettings = {
+  profile: 'public' | 'private'
+  diary: 'public' | 'private'
+  progress: 'public' | 'private'
+  shelf: 'public' | 'private'
+  notes: 'public' | 'private'
+  comments: 'public' | 'private'
+  lists: 'public' | 'private'
+  stats: 'public' | 'private'
+  favorites: 'public' | 'private'
+}
+
+export type AnnualChallenge = {
+  year: number
+  targetBooks: number
+  booksRead: number
+  isPublic: boolean
+}
+
+export type SocialUser = {
+  id: string
+  username: string
+  followedAt: string
+}
+
+export type Book = {
+  id: string
+  title: string
+  authors: string[]
+  description?: string | null
+  coverUrl?: string | null
+  publishYear?: number | null
+  publisher?: string | null
+  pageCount?: number | null
+  isbn?: string | null
+  genres?: string[]
+}
+
+export type BookDetails = Book & {
+  averageRating?: number
+  ratingsCount?: number
+  histogram?: Record<string, number>
+  reviews?: ReadingLog[]
+}
+
+export type FeedItem = {
+  id: string
+  createdAt: string
+  source?: 'log' | 'review'
+  user: { username: string }
+  bookId?: string
+  book: { title: string; authors: string[]; coverUrl?: string | null }
+  rating: number | null
+  reviewText?: string | null
+  containsSpoilers: boolean
+  likesCount: number
+  commentsCount?: number
+}
+
+export type FeedPage = { items: FeedItem[]; nextCursor?: string; limit: number }
+
+export type ReadingLog = Omit<FeedItem, 'rating'> & {
+  rating: number
+  userId: string
+  bookId: string
+  readDate?: string | null
+  isReread: boolean
+}
+
+export type ReadingNoteTag = {
+  id: string
+  noteId: string
+  tag: string
+  createdAt: string
+}
+
+export type ReadingNoteQuote = {
+  id: string
+  noteId: string
+  quoteText: string
+  page?: number | null
+  chapter?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export type ReadingNote = {
+  id: string
+  username?: string
+  bookId?: string | null
+  readingSessionId?: string | null
+  content: string
+  isPublished: boolean
+  publishedAt?: string | null
+  createdAt: string
+  updatedAt: string
+  tags?: ReadingNoteTag[]
+  quotes?: ReadingNoteQuote[]
+}
+
+export type ReadingList = {
+  id: string
+  userId: string
+  title: string
+  description?: string | null
+  isPrivate: boolean
+  createdAt: string
+}
+
+export type ShelfEntry = {
+  id: string
+  userId: string
+  bookId: string
+  status: string
+  updatedAt: string
+}
+
+type APIResponse<T> = {
+  success: boolean
+  message?: string
+  data?: T
+  error?: { code?: string; details?: string }
+}
+
+export type AuthResult = { user: User; token: string }
+export type RegistrationResult = { user: User; verificationRequired: boolean; emailSent: boolean }
+
+let refreshPromise: Promise<boolean> | null = null
+
+export function getToken(): string | null {
+  const token = sessionStorage.getItem(TOKEN_KEY)
+  if (!token) {
+    localStorage.removeItem(TOKEN_KEY)
+    return null
+  }
+  try {
+    const payload = decodeTokenPayload(token)
+    if (payload.exp && payload.exp * 1000 <= Date.now()) {
+      clearToken()
+      return null
+    }
+  } catch {
+    clearToken()
+    return null
+  }
+  return token
+}
+
+export function saveToken(token: string) {
+  sessionStorage.setItem(TOKEN_KEY, token)
+}
+
+export function clearToken() {
+  sessionStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(TOKEN_KEY)
+}
+
+export function hasToken() {
+  return Boolean(getToken())
+}
+
+async function parseJsonSafe<T>(response: Response): Promise<APIResponse<T> | null> {
+  const text = await response.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text) as APIResponse<T>
+  } catch {
+    return null
+  }
+}
+
+function refreshAccessToken(): Promise<boolean> {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const baseUrl = getApiBaseUrl()
+        const response = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        })
+        const body = await parseJsonSafe<AuthResult>(response)
+        if (!response.ok || !body?.success || !body.data?.token) {
+          clearToken()
+          return false
+        }
+        saveToken(body.data.token)
+        return true
+      } catch {
+        clearToken()
+        return false
+      } finally {
+        refreshPromise = null
+      }
+    })()
+  }
+  return refreshPromise
+}
+
+export async function restoreSession() {
+  return getToken() ? true : refreshAccessToken()
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
+  const baseUrl = getApiBaseUrl()
+  const headers = new Headers(init.headers)
+  headers.set('Accept', 'application/json')
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json')
+  }
+
+  const token = getToken()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+
+  let response: Response
+  try {
+    response = await fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers,
+      credentials: 'include',
+    })
+  } catch (networkError) {
+    throw new ApiError(
+      'Não foi possível conectar à API do Biblio-Talk. Verifique sua conexão e tente novamente.',
+      0,
+      'networkError',
+      networkError instanceof Error ? networkError.message : undefined,
+    )
+  }
+
+  const isAuthEntry = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/refresh'].includes(path)
+  if (response.status === 401 && !retried && !isAuthEntry && await refreshAccessToken()) {
+    return request<T>(path, init, true)
+  }
+
+  const body = await parseJsonSafe<T>(response)
+  if (response.status === 401) {
+    clearToken()
+  }
+
+  if (!response.ok || !body?.success) {
+    const message =
+      body?.message ??
+      body?.error?.details ??
+      (response.status >= 500
+        ? 'Erro interno no servidor da API. Tente novamente em instantes.'
+        : 'Não foi possível concluir a operação.')
+    throw new ApiError(message, response.status, body?.error?.code, body?.error?.details)
+  }
+
+  return body.data as T
+}
+
+// ── Autenticação ─────────────────────────────────────────────────────────────
+
+export function logout() {
+  return request<null>('/api/v1/auth/logout', { method: 'POST' })
+}
+
+export function login(email: string, password: string) {
+  return request<AuthResult>('/api/v1/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ email, password }),
+  })
+}
+
+export function register(username: string, email: string, password: string) {
+  return request<RegistrationResult>('/api/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, email, password }),
+  })
+}
+
+export function requestPasswordReset(email: string) {
+  return request<null>('/api/v1/auth/password/reset-request', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  })
+}
+
+export function resetPassword(token: string, password: string) {
+  return request<null>('/api/v1/auth/password/reset-confirm', {
+    method: 'POST',
+    body: JSON.stringify({ token, password }),
+  })
+}
+
+export function requestEmailVerification(email: string) {
+  return request<null>('/api/v1/auth/email/verify-request', {
+    method: 'POST',
+    body: JSON.stringify({ email }),
+  })
+}
+
+export function verifyEmail(token: string) {
+  return request<null>('/api/v1/auth/email/verify', {
+    method: 'POST',
+    body: JSON.stringify({ token }),
+  })
+}
+
+export function changePassword(currentPassword: string, newPassword: string) {
+  return request<null>('/api/v1/auth/password', {
+    method: 'PUT',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  })
+}
+
+export function getCurrentUser() {
+  return request<User>('/api/v1/auth/me')
+}
+
+// ── Livros e Catálogo ────────────────────────────────────────────────────────
+
+export function searchBooks(query: string) {
+  return request<Book[]>(`/api/v1/books/search?q=${encodeURIComponent(query)}`)
+}
+
+export function getPopularBooks(limit = 8) {
+  return request<Array<Book & { averageRating?: number }>>(`/api/v1/books/popular?limit=${limit}`)
+}
+
+export function getBook(id: string) {
+  return request<BookDetails>(`/api/v1/books/${encodeURIComponent(id)}`)
+}
+
+// ── Feed Social ──────────────────────────────────────────────────────────────
+
+export function getFeed() {
+  return request<FeedPage>('/api/v1/feed?limit=20')
+}
+
+export function getMoreFeed(cursor: string) {
+  return request<FeedPage>(`/api/v1/feed?limit=20&cursor=${encodeURIComponent(cursor)}`)
+}
+
+export function getGlobalFeed() {
+  return request<FeedItem[]>('/api/v1/feed/global?limit=20')
+}
+
+export function getReviewFeed() {
+  return request<FeedItem[]>('/api/v1/feed/reviews?limit=20')
+}
+
+// ── Perfil, Social e Estatísticas ────────────────────────────────────────────
+
+export function getProfile(username: string) {
+  return request<User & { stats?: Record<string, unknown>; privacy?: PrivacySettings }>(
+    `/api/v1/users/${encodeURIComponent(username)}`,
+  )
+}
+
+export function updateUserProfile(profile: {
+  displayName: string
+  bio?: string | null
+  avatarUrl?: string | null
+  bannerUrl?: string | null
+  location?: string | null
+}) {
+  return request<null>('/api/v1/users/me/profile', {
+    method: 'PUT',
+    body: JSON.stringify(profile),
+  })
+}
+
+export function updatePrivacy(settings: PrivacySettings) {
+  return request<PrivacySettings>('/api/v1/users/me/privacy', {
+    method: 'PUT',
+    body: JSON.stringify(settings),
+  })
+}
+
+export function exportMyData() {
+  return request<{ exportedAt: string; data: Record<string, unknown> }>('/api/v1/users/me/data-export')
+}
+
+export async function deleteMyAccount() {
+  const result = await request<null>('/api/v1/users/me', { method: 'DELETE' })
+  clearToken()
+  return result
+}
+
+export function recordConsent(
+  consentType: 'terms_of_service' | 'privacy_policy' | 'marketing',
+  version: string,
+  granted: boolean,
+) {
+  return request<{ id: string; consentType: string; version: string; granted: boolean; recordedAt: string }>(
+    '/api/v1/users/me/consent',
+    {
+      method: 'POST',
+      body: JSON.stringify({ consentType, version, granted }),
+    },
+  )
+}
+
+export function updateFavorites(bookIds: string[]) {
+  return request<string[]>('/api/v1/users/me/favorites', {
+    method: 'PUT',
+    body: JSON.stringify({ bookIds }),
+  })
+}
+
+export function getUserFavorites(username: string) {
+  return request<Book[]>(`/api/v1/users/${encodeURIComponent(username)}/favorites`)
+}
+
+export function getUserLists(username: string) {
+  return request<ReadingList[]>(`/api/v1/users/${encodeURIComponent(username)}/lists`)
+}
+
+export function updateAnnualChallenge(challenge: Pick<AnnualChallenge, 'year' | 'targetBooks' | 'isPublic'>) {
+  return request<AnnualChallenge>('/api/v1/users/me/annual-challenge', {
+    method: 'PUT',
+    body: JSON.stringify(challenge),
+  })
+}
+
+export function getUserAnnualChallenge(username: string, year = new Date().getFullYear()) {
+  return request<AnnualChallenge>(
+    `/api/v1/users/${encodeURIComponent(username)}/annual-challenge?year=${year}`,
+  )
+}
+
+export function followUser(userId: string) {
+  return request<{ following: boolean }>(`/api/v1/users/${encodeURIComponent(userId)}/follow`, {
+    method: 'POST',
+  })
+}
+
+export function unfollowUser(userId: string) {
+  return request<{ following: boolean }>(`/api/v1/users/${encodeURIComponent(userId)}/follow`, {
+    method: 'DELETE',
+  })
+}
+
+export function getFollowers(userId: string) {
+  return request<SocialUser[]>(`/api/v1/users/${encodeURIComponent(userId)}/followers`)
+}
+
+export function getFollowing(userId: string) {
+  return request<SocialUser[]>(`/api/v1/users/${encodeURIComponent(userId)}/following`)
+}
+
+export function getUserLogs(username: string) {
+  return request<ReadingLog[]>(`/api/v1/users/${encodeURIComponent(username)}/logs`)
+}
+
+export function getUserShelf(username: string, status = 'read') {
+  return request<ShelfEntry[]>(
+    `/api/v1/users/${encodeURIComponent(username)}/shelf?status=${encodeURIComponent(status)}`,
+  )
+}
+
+export function getAllUserShelves(username: string) {
+  return Promise.all(['tbr', 'reading', 'read', 'abandoned'].map(status => getUserShelf(username, status)))
+    .then(groups => groups.flat())
+}
+
+export function getUserStats(username: string, year = new Date().getFullYear()) {
+  return request<Record<string, unknown>>(
+    `/api/v1/users/${encodeURIComponent(username)}/stats?year=${year}`,
+  )
+}
+
+// ── Diário, Notas de Leitura, Estantes e Listas ──────────────────────────────
+
+export function createReadingLog(payload: {
+  bookId: string
+  rating: number
+  reviewText?: string
+  readDate?: string
+  containsSpoilers: boolean
+  liked: boolean
+  tags?: string[]
+}) {
+  return request<unknown>('/api/v1/logs/', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function createLog(payload: {
+  bookId: string
+  rating: number
+  reviewText?: string
+  readDate?: string
+  containsSpoilers: boolean
+  liked: boolean
+}) {
+  return createReadingLog(payload)
+}
+
+export function likeLog(logId: string) {
+  return request<unknown>(`/api/v1/logs/${encodeURIComponent(logId)}/like`, { method: 'POST' })
+}
+
+export function unlikeLog(logId: string) {
+  return request<unknown>(`/api/v1/logs/${encodeURIComponent(logId)}/like`, { method: 'DELETE' })
+}
+
+export function listNotes(query = '', limit = 50) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (query.trim()) params.set('q', query.trim())
+  return request<ReadingNote[]>(`/api/v1/users/me/notes?${params.toString()}`)
+}
+
+export function getNote(noteId: string) {
+  return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}`)
+}
+
+export function createNote(payload: {
+  bookId?: string
+  readingSessionId?: string
+  content: string
+}) {
+  return request<ReadingNote>('/api/v1/notes/', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function updateNote(noteId: string, content: string) {
+  return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ content }),
+  })
+}
+
+export function deleteNote(noteId: string) {
+  return request<null>(`/api/v1/notes/${encodeURIComponent(noteId)}`, {
+    method: 'DELETE',
+  })
+}
+
+export function publishNote(noteId: string) {
+  return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}/publish`, {
+    method: 'POST',
+  })
+}
+
+export function updateShelf(bookId: string, status: string) {
+  return request<unknown>('/api/v1/shelf/', {
+    method: 'PUT',
+    body: JSON.stringify({ bookId, status }),
+  })
+}
+
+export function getMyLists() {
+  return request<ReadingList[]>('/api/v1/lists/')
+}
+
+export function getTrendingLists() {
+  return request<ReadingList[]>('/api/v1/lists/trending?limit=10')
+}
+
+export function createReadingList(title: string, description = '', isPrivate = false) {
+  return request<ReadingList>('/api/v1/lists/', {
+    method: 'POST',
+    body: JSON.stringify({ title, description: description || undefined, isPrivate }),
+  })
+}
+
+export function addBookToList(listId: string, bookId: string, position = 1) {
+  return request<unknown>(`/api/v1/lists/${encodeURIComponent(listId)}/items`, {
+    method: 'POST',
+    body: JSON.stringify({ bookId, position }),
+  })
+}
