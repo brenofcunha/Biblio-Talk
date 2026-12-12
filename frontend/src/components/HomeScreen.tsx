@@ -338,7 +338,7 @@ export function HomeScreen({
                         </p>
                         {item.rating !== null && item.rating !== undefined && (
                           <p className="font-mono text-[12px] text-light-primary dark:text-dark-primary tabular-nums">
-                            {'★'.repeat(Math.round(item.rating))} {item.rating.toFixed(1)}
+                            {'★'.repeat(Math.round(Number(item.rating ?? 0)))} {Number(item.rating ?? 0).toFixed(1)}
                           </p>
                         )}
                       </div>

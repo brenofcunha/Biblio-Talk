@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ApiError,
   addBookToList,
   clearToken,
   createNote,
@@ -93,6 +94,21 @@ function extractNoteType(note: ApiReadingNote): NoteType {
 
 function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+async function fetchAnnualChallengeSafe(
+  username: string,
+  year: number,
+  fallback: AnnualChallenge | null = null,
+): Promise<AnnualChallenge | null> {
+  try {
+    return await getUserAnnualChallenge(username, year);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) {
+      return null;
+    }
+    return fallback;
+  }
 }
 
 export function mapApiBookToBookItem(
@@ -310,7 +326,7 @@ export function useBiblioStore(authActionToken: string) {
           listNotes('', 100).catch(() => [] as ApiReadingNote[]),
           getMyLists().catch(() => [] as ReadingList[]),
           getUserStats(activeUser.username, currentYear).catch(() => ({} as Record<string, unknown>)),
-          getUserAnnualChallenge(activeUser.username, currentYear).catch(() => null),
+          fetchAnnualChallengeSafe(activeUser.username, currentYear, null),
           getPopularBooks(12).catch(() => [] as Book[]),
           request<ApiReadingSession[]>('/api/v1/users/me/reading-sessions?limit=50').catch(
             () => [] as ApiReadingSession[],
@@ -844,7 +860,7 @@ export function useBiblioStore(authActionToken: string) {
         getAllUserShelves(user.username).catch(() => shelves),
         getUserLogs(user.username).catch(() => logs),
         getUserStats(user.username, currentYear).catch(() => stats),
-        getUserAnnualChallenge(user.username, currentYear).catch(() => challenge),
+        fetchAnnualChallengeSafe(user.username, currentYear, challenge),
       ]);
       setShelves(asArray(nextShelves));
       setLogs(asArray(nextLogs));

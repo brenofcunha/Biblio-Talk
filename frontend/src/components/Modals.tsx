@@ -360,7 +360,7 @@ export function BookDetailModal({
               </p>
               {details?.averageRating !== undefined && (details.ratingsCount ?? 0) > 0 && (
                 <p className="font-mono text-[12px] text-light-primary dark:text-dark-primary mt-1 tabular-nums">
-                  ★ {details.averageRating.toFixed(1)} ({details.ratingsCount} avaliações)
+                  ★ {Number(details.averageRating ?? 0).toFixed(1)} ({details.ratingsCount} avaliações)
                 </p>
               )}
             </div>
@@ -525,7 +525,7 @@ export function BookDetailModal({
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold">@{rev.user?.username || 'leitor'}</span>
                     <span className="font-mono text-light-primary dark:text-dark-primary">
-                      {rev.rating.toFixed(1)} ★
+                      {Number(rev.rating ?? 0).toFixed(1)} ★
                     </span>
                   </div>
                   {rev.reviewText && (

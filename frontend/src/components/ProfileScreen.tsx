@@ -401,7 +401,7 @@ export function ProfileScreen({
                   <div className="text-right shrink-0">
                     {item.source === 'log' && item.rating ? (
                       <p className="font-mono text-[13px] font-medium text-light-primary dark:text-dark-primary tabular-nums">
-                        {item.rating.toFixed(1)} ★
+                        {Number(item.rating ?? 0).toFixed(1)} ★
                       </p>
                     ) : (
                       <p className="font-mono text-[13px] font-medium text-light-primary dark:text-dark-primary tabular-nums">
