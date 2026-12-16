@@ -1,0 +1,223 @@
+# Bibliotalk — Configurações
+
+**Documento de especificação funcional (PRD)**  
+**Versão:** 1.0  
+**Status:** Proposta para validação
+
+## 1. Objetivo
+
+Desenvolver uma área de configurações que permita ao usuário gerenciar sua conta, personalizar sua experiência de leitura, controlar sua privacidade e definir como deseja interagir com a comunidade do Bibliotalk.
+
+A interface deve ser intuitiva, organizada por categorias e consistente com a identidade visual da plataforma.
+
+## 2. Estrutura da página
+
+```text
+Configurações
+├── Editar perfil
+├── Conta e preferências
+│   ├── Minha conta
+│   ├── Preferências de leitura
+│   ├── Aparência
+│   ├── Privacidade e interações
+│   ├── Notificações
+│   └── Spoilers e conteúdo
+├── Geral
+│   ├── Idioma e região
+│   ├── Importação e exportação
+│   ├── Ajuda e suporte
+│   └── Sobre o Bibliotalk
+└── Sair da conta
+```
+
+A tela principal deverá apresentar foto, nome e nome de usuário, com acesso rápido à edição do perfil. Cada categoria deverá direcionar para sua respectiva tela de configurações. A versão do aplicativo poderá ser exibida no rodapé.
+
+## 3. Funcionalidades
+
+### 3.1. Minha conta
+
+Gerenciamento das informações pessoais e da segurança do usuário.
+
+- Alterar foto de perfil e capa.
+- Alterar nome e nome de usuário.
+- Editar biografia.
+- Alterar e-mail e senha.
+- Gerenciar contas vinculadas.
+- Ativar autenticação em dois fatores.
+- Gerenciar dispositivos conectados.
+- Desativar ou excluir conta.
+
+### 3.2. Preferências de leitura
+
+- Selecionar gêneros literários favoritos, com seleção múltipla.
+- Selecionar idiomas de leitura.
+- Definir formatos preferidos: físico, e-book ou audiobook.
+- Configurar meta anual de leitura.
+- Personalizar recomendações de livros.
+- Definir acompanhamento de leitura por páginas ou porcentagem.
+- Definir a visibilidade padrão das avaliações e registros de leitura.
+
+### 3.3. Aparência
+
+- Tema claro, escuro ou conforme o sistema.
+- Tamanho do texto.
+- Redução de animações.
+- Alto contraste.
+- Exibição da biblioteca em grade ou lista.
+
+### 3.4. Privacidade e interações
+
+| Configuração | Opções |
+| --- | --- |
+| Visibilidade do perfil | Público ou privado |
+| Atividade de leitura | Todos, seguidores ou somente eu |
+| Visibilidade da biblioteca | Todos, seguidores ou somente eu |
+| Estatísticas de leitura | Pública ou privada |
+| Comentários | Todos, seguidores ou ninguém |
+| Mensagens diretas | Todos, seguidores ou ninguém |
+| Menções | Todos, seguidores ou ninguém |
+| Contas bloqueadas | Gerenciar usuários |
+| Contas silenciadas | Gerenciar usuários |
+
+As regras de privacidade do perfil devem prevalecer sobre configurações individuais mais permissivas. O controle de mensagens diretas depende da existência dessa funcionalidade na plataforma.
+
+### 3.5. Notificações
+
+Cada categoria deverá permitir ativação ou desativação individual.
+
+**Atividade e comunidade**
+
+- Novos seguidores.
+- Curtidas em avaliações.
+- Comentários e respostas.
+- Menções.
+- Atividades de amigos.
+
+**Leitura e recomendações**
+
+- Lançamentos de livros.
+- Lembretes de leitura.
+- Progresso da meta anual.
+- Novidades do Bibliotalk.
+
+Canais previstos: push, e-mail e notificações dentro do aplicativo. Comunicações essenciais de segurança devem ser tratadas separadamente das notificações opcionais.
+
+### 3.6. Spoilers e conteúdo
+
+| Configuração | Comportamento esperado |
+| --- | --- |
+| Ocultar spoilers | Ocultar trechos sinalizados em avaliações e comentários. |
+| Proteger leituras em andamento | Ocultar spoilers sinalizados de livros que o usuário está lendo. |
+| Avisar antes de revelar | Solicitar confirmação antes de exibir conteúdo oculto. |
+| Filtrar conteúdo sensível | Reduzir a exposição a conteúdos sinalizados como sensíveis. |
+
+Recomenda-se ativar a proteção contra spoilers por padrão. A proteção depende da sinalização do conteúdo e não garante a identificação de todos os spoilers.
+
+### 3.7. Idioma e região
+
+- Idioma da interface.
+- Idiomas preferenciais das avaliações exibidas no feed.
+- Região.
+- Formato de data.
+
+### 3.8. Importação e exportação de dados
+
+- Importação de bibliotecas do Goodreads e StoryGraph via CSV, sujeita à validação dos formatos disponíveis.
+- Exportação do histórico de leitura, avaliações e listas.
+- Download dos dados pessoais.
+
+### 3.9. Ajuda e suporte
+
+- Central de ajuda e perguntas frequentes.
+- Contato com o suporte.
+- Reportar bugs.
+- Sugerir funcionalidades.
+- Solicitar inclusão ou correção de livros no catálogo.
+
+### 3.10. Sobre o Bibliotalk
+
+- Informações institucionais.
+- Termos de uso.
+- Política de privacidade.
+- Diretrizes da comunidade.
+- Créditos e versão do aplicativo.
+
+## 4. Priorização de desenvolvimento
+
+| Funcionalidade | Prioridade proposta |
+| --- | --- |
+| Gerenciamento de conta | MVP |
+| Edição de perfil | MVP |
+| Preferências literárias | MVP |
+| Tema claro e escuro | MVP |
+| Privacidade básica | MVP |
+| Controle de spoilers | MVP |
+| Notificações básicas | MVP |
+| Bloqueio de usuários | MVP |
+| Exclusão de conta | MVP |
+| Metas de leitura | Fase 2 |
+| Importação de bibliotecas | Fase 2 |
+| Personalização de recomendações | Fase 2 |
+| Notificações avançadas | Fase 2 |
+| Autenticação em dois fatores | Fase 3 |
+| Gerenciamento de dispositivos | Fase 3 |
+
+As prioridades devem ser validadas com a equipe de produto e desenvolvimento. Requisitos legais de privacidade e segurança aplicáveis devem ser atendidos desde o lançamento.
+
+## 5. Requisitos de UX/UI
+
+- Organizar configurações em categorias, evitando uma única tela extensa.
+- Salvar automaticamente alterações simples e exibir feedback de sucesso ou erro.
+- Exigir confirmação para ações sensíveis, como alteração de senha e exclusão de conta.
+- Manter consistência com o design system do Bibliotalk.
+- Garantir contraste adequado, navegação acessível e identificação textual dos controles.
+- Preservar as preferências após fechar e reabrir o aplicativo.
+- Exibir estados de carregamento e permitir nova tentativa em caso de falha.
+
+## 6. Fluxo de navegação
+
+```mermaid
+flowchart TD
+    A[Perfil do usuário] --> B[Configurações]
+    B --> C[Minha conta]
+    B --> D[Preferências de leitura]
+    B --> E[Aparência]
+    B --> F[Privacidade e interações]
+    B --> G[Notificações]
+    B --> H[Spoilers e conteúdo]
+    B --> I[Demais categorias]
+    C & D & E & F & G & H --> J[Alterar configuração]
+    J --> K{Ação sensível?}
+    K -->|Sim| L[Solicitar confirmação]
+    K -->|Não| M[Salvar alteração]
+    L -->|Confirmar| M
+    L -->|Cancelar| N[Manter configuração anterior]
+    M --> O{Salvou com sucesso?}
+    O -->|Sim| P[Exibir feedback de sucesso]
+    O -->|Não| Q[Exibir erro e permitir nova tentativa]
+```
+
+## 7. Diferenciais do Bibliotalk
+
+- **Proteção contra spoilers:** baseada nos livros que o usuário está lendo.
+- **Identidade literária:** preferências que ajudam a construir o perfil do leitor.
+- **Personalização de recomendações:** permitir que o usuário influencie os livros recomendados.
+- **Migração de biblioteca:** facilitar a chegada de leitores de outras plataformas.
+
+## 8. Checklist de implementação do MVP
+
+- [ ] Criar tela principal de configurações.
+- [ ] Implementar edição de perfil e gerenciamento de conta.
+- [ ] Implementar preferências literárias básicas.
+- [ ] Implementar seleção de tema.
+- [ ] Implementar controles básicos de privacidade.
+- [ ] Implementar bloqueio de usuários.
+- [ ] Implementar preferências de notificações.
+- [ ] Implementar ocultação de spoilers sinalizados.
+- [ ] Implementar fluxo de exclusão de conta.
+- [ ] Implementar feedback de sucesso, erro e confirmação.
+- [ ] Validar acessibilidade e persistência das preferências.
+
+---
+
+> Este documento apresenta propostas de funcionalidades e prioridades, sujeitas à validação pela equipe do Bibliotalk.
