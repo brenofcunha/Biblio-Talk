@@ -53,6 +53,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	users.Put("/me/goals", authRequired, h.SaveReadingGoal)
 	users.Post("/me/reading-history/import", authRequired, h.ImportReadingHistory)
 	users.Get("/me/reading-history/import/:jobId", authRequired, h.GetReadingHistoryImport)
+	users.Get("/search", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.SearchUsers)
 	users.Get("/:username/lists", h.PublicUserLists)
 	users.Get("/:username/favorites", h.PublicFavorites)
 	users.Get("/:username/annual-challenge", h.PublicAnnualChallenge)
@@ -69,6 +70,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	books.Get("/search", h.SearchBooks)
 	books.Get("/popular", h.PopularBooks)
 	books.Get("/:id", h.BookDetail)
+	books.Post("/:id/cover", authRequired, h.UploadBookCover)
 
 	logs := v1.Group("/logs", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
 	logs.Post("/", h.CreateLog)
@@ -97,9 +99,17 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 
 	notes := v1.Group("/notes")
 	notes.Post("/", authRequired, h.CreateNote)
+	notes.Get("/share/:slug", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.GetNoteBySlug)
 	notes.Get("/:id", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.GetNote)
 	notes.Put("/:id", authRequired, h.UpdateNote)
 	notes.Delete("/:id", authRequired, h.DeleteNote)
+	notes.Post("/:id/image", authRequired, h.UploadNoteImage)
+	notes.Delete("/:id/image", authRequired, h.DeleteNoteImage)
+	notes.Post("/:id/like", authRequired, h.LikeNote)
+	notes.Delete("/:id/like", authRequired, h.UnlikeNote)
+	notes.Get("/:id/comments", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.ListNoteComments)
+	notes.Post("/:id/comments", authRequired, h.AddNoteComment)
+	notes.Delete("/:id/comments/:commentId", authRequired, h.DeleteNoteComment)
 	notes.Post("/:id/tags", authRequired, h.CreateNoteTag)
 	notes.Delete("/:id/tags/:tagId", authRequired, h.DeleteNoteTag)
 	notes.Post("/:id/quotes", authRequired, h.CreateNoteQuote)
@@ -135,6 +145,12 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	feed.Get("/", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession), h.FeedFollowing)
 	feed.Get("/global", h.FeedGlobal)
 	feed.Get("/reviews", h.FeedReviews)
+
+	recommendations := v1.Group("/recommendations", authRequired)
+	recommendations.Post("/", h.CreateRecommendations)
+	recommendations.Get("/received", h.ListReceivedRecommendations)
+	recommendations.Get("/sent", h.ListSentRecommendations)
+	recommendations.Patch("/:id", h.UpdateRecommendationStatus)
 
 	return app
 }

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"io"
 	"strconv"
 	"time"
 
@@ -28,12 +29,18 @@ type Handler struct {
 	Shelves  *services.ShelfService
 	Lists    *services.ListService
 	Feed     *services.FeedService
-	Stats    *services.StatsService
-	Diary    *services.DiaryService
+	Stats           *services.StatsService
+	Diary           *services.DiaryService
+	Recommendations *services.RecommendationService
 }
 
 func New(cfg config.Config, db *pgxpool.Pool, userRepo *repositories.UserRepository, auth *services.AuthService, users *services.UserService, books *services.BookService, logs *services.LogService, shelves *services.ShelfService, lists *services.ListService, feed *services.FeedService, stats *services.StatsService, diary *services.DiaryService) *Handler {
 	return &Handler{Cfg: cfg, DB: db, UserRepo: userRepo, Auth: auth, Users: users, Books: books, Logs: logs, Shelves: shelves, Lists: lists, Feed: feed, Stats: stats, Diary: diary}
+}
+
+func (h *Handler) WithRecommendations(rec *services.RecommendationService) *Handler {
+	h.Recommendations = rec
+	return h
 }
 
 func (h *Handler) withTimeout(c *fiber.Ctx) (context.Context, context.CancelFunc) {
@@ -545,6 +552,17 @@ func (h *Handler) Following(c *fiber.Ctx) error {
 	return utils.Success(c, fiber.StatusOK, data, "Seguindo carregado")
 }
 
+func (h *Handler) SearchUsers(c *fiber.Ctx) error {
+	viewerID, _ := c.Locals("userId").(string)
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	data, err := h.Users.SearchUsers(ctx, viewerID, c.Query("q"), parseLimit(c, 20))
+	if err != nil {
+		return mapError(c, err, "Falha ao buscar leitores")
+	}
+	return utils.Success(c, fiber.StatusOK, data, "Leitores carregados")
+}
+
 func (h *Handler) SearchBooks(c *fiber.Ctx) error {
 	q := c.Query("q")
 	if q == "" {
@@ -577,6 +595,38 @@ func (h *Handler) PopularBooks(c *fiber.Ctx) error {
 		return mapError(c, err, "Falha ao listar populares")
 	}
 	return utils.Success(c, fiber.StatusOK, data, "Populares carregados")
+}
+
+func (h *Handler) UploadBookCover(c *fiber.Ctx) error {
+	fileHeader, err := c.FormFile("cover")
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "missingFile", "Envie um arquivo de imagem no campo cover", err.Error())
+	}
+	if fileHeader.Size > 2*1024*1024 {
+		return utils.Fail(c, fiber.StatusBadRequest, "fileTooLarge", services.ErrInvalidCoverImage.Error(), "")
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Não foi possível abrir o arquivo enviado", err.Error())
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 2*1024*1024+1))
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Falha ao ler imagem", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	book, err := h.Books.UploadCover(ctx, c.Params("id"), fileHeader.Header.Get("Content-Type"), data)
+	if err != nil {
+		if errors.Is(err, services.ErrStorageNotReady) {
+			return utils.Fail(c, fiber.StatusServiceUnavailable, "storageUnavailable", err.Error(), "")
+		}
+		if errors.Is(err, services.ErrInvalidCoverImage) {
+			return utils.Fail(c, fiber.StatusBadRequest, "invalidCoverImage", err.Error(), "")
+		}
+		return mapError(c, err, "Falha ao atualizar capa do livro")
+	}
+	return utils.Success(c, fiber.StatusOK, book, "Capa atualizada com sucesso")
 }
 
 func (h *Handler) CreateLog(c *fiber.Ctx) error {

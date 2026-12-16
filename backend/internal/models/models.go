@@ -51,18 +51,21 @@ type AnnualChallenge struct {
 }
 
 type Book struct {
-	ID            string    `json:"id" db:"id"`
-	ExternalAPIID *string   `json:"externalApiId" db:"external_api_id"`
-	Title         string    `json:"title" db:"title"`
-	Authors       []string  `json:"authors" db:"authors"`
-	Description   *string   `json:"description" db:"description"`
-	ISBN          *string   `json:"isbn" db:"isbn"`
-	Publisher     *string   `json:"publisher" db:"publisher"`
-	PublishYear   *int      `json:"publishYear" db:"publish_year"`
-	PageCount     *int      `json:"pageCount" db:"page_count"`
-	CoverURL      *string   `json:"coverUrl" db:"cover_url"`
-	Genres        []string  `json:"genres" db:"genres"`
-	CreatedAt     time.Time `json:"createdAt" db:"created_at"`
+	ID               string    `json:"id" db:"id"`
+	ExternalAPIID    *string   `json:"externalApiId" db:"external_api_id"`
+	Title            string    `json:"title" db:"title"`
+	Authors          []string  `json:"authors" db:"authors"`
+	Description      *string   `json:"description" db:"description"`
+	ISBN             *string   `json:"isbn" db:"isbn"`
+	ISBN13           *string   `json:"isbn13,omitempty" db:"isbn_13"`
+	Publisher        *string   `json:"publisher" db:"publisher"`
+	PublishYear      *int      `json:"publishYear" db:"publish_year"`
+	PageCount        *int      `json:"pageCount" db:"page_count"`
+	CoverURL         *string   `json:"coverUrl" db:"cover_url"`
+	CoverStoragePath *string   `json:"coverStoragePath,omitempty" db:"cover_storage_path"`
+	CoverSource      *string   `json:"coverSource,omitempty" db:"cover_source"`
+	Genres           []string  `json:"genres" db:"genres"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
 }
 
 type Log struct {
@@ -120,13 +123,32 @@ type PrivateNote struct {
 	Username         string             `json:"username,omitempty" db:"-"`
 	BookID           *string            `json:"bookId" db:"book_id"`
 	ReadingSessionID *string            `json:"readingSessionId" db:"reading_session_id"`
+	NoteType         string             `json:"noteType" db:"note_type"`
+	PageNumber       *int               `json:"pageNumber,omitempty" db:"page_number"`
+	ImageURL         *string            `json:"imageUrl,omitempty" db:"image_url"`
+	ImageStoragePath *string            `json:"-" db:"image_storage_path"`
+	Visibility       string             `json:"visibility" db:"visibility"`
+	ShareSlug        *string            `json:"shareSlug,omitempty" db:"share_slug"`
 	Content          string             `json:"content" db:"content"`
 	IsPublished      bool               `json:"isPublished" db:"is_published"`
 	PublishedAt      *time.Time         `json:"publishedAt" db:"published_at"`
 	CreatedAt        time.Time          `json:"createdAt" db:"created_at"`
 	UpdatedAt        time.Time          `json:"updatedAt" db:"updated_at"`
+	LikesCount       int                `json:"likesCount,omitempty" db:"-"`
+	CommentsCount    int                `json:"commentsCount,omitempty" db:"-"`
+	LikedByMe        bool               `json:"likedByMe,omitempty" db:"-"`
 	Tags             []PrivateNoteTag   `json:"tags,omitempty"`
 	Quotes           []PrivateNoteQuote `json:"quotes,omitempty"`
+}
+
+type NoteComment struct {
+	ID         string    `json:"id" db:"id"`
+	NoteID     string    `json:"noteId" db:"note_id"`
+	UserID     string    `json:"userId" db:"user_id"`
+	Username   string    `json:"username" db:"username"`
+	Content    string    `json:"content" db:"content"`
+	HasSpoiler bool      `json:"hasSpoiler" db:"has_spoiler"`
+	CreatedAt  time.Time `json:"createdAt" db:"created_at"`
 }
 
 type PrivateNoteTag struct {

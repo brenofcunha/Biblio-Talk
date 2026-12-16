@@ -257,9 +257,19 @@ export function AuthScreen({
               {error && (
                 <div
                   role="alert"
-                  className="p-3 rounded-lg bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container text-[13px]"
+                  className="p-3 rounded-lg bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container text-[13px] flex flex-col gap-2"
                 >
-                  {error}
+                  <span>{error}</span>
+                  {(mode === 'login' || mode === 'verify') &&
+                    /confirm|verif|expir|token/i.test(error) && (
+                      <button
+                        type="button"
+                        onClick={() => switchMode('verifyRequest')}
+                        className="self-start text-[12px] font-semibold underline hover:opacity-80"
+                      >
+                        Reenviar link de confirmação
+                      </button>
+                    )}
                 </div>
               )}
 

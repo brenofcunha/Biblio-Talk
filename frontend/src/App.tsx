@@ -7,6 +7,7 @@ import {
   GoalEditorModal,
   ReadingLogModal,
   ReadingSessionModal,
+  RecommendBookModal,
 } from './components/Modals';
 import { NotesScreen } from './components/NotesScreen';
 import { ProfileScreen } from './components/ProfileScreen';
@@ -14,7 +15,7 @@ import { SearchScreen } from './components/SearchScreen';
 import { mapApiBookToBookItem, useBiblioStore } from './hooks/useBiblioStore';
 import type { FeedItem } from './services/api';
 import { trackUsageEvent } from './services/telemetry';
-import type { AuthMode, BookItem, NavTab } from './types/biblio';
+import type { AuthMode, BookItem, NavTab, SearchScope } from './types/biblio';
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: string }[] = [
   { id: 'inicio', label: 'Início', icon: 'home' },
@@ -45,10 +46,12 @@ export default function App() {
 
   const store = useBiblioStore(authActionToken);
   const [activeTab, setActiveTab] = useState<NavTab>('inicio');
+  const [searchScope, setSearchScope] = useState<SearchScope>('books');
   const [sessionBook, setSessionBook] = useState<BookItem | null>(null);
   const [detailBook, setDetailBook] = useState<BookItem | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [recommendBook, setRecommendBook] = useState<BookItem | null>(null);
 
   const lastTrackedTabRef = useRef<string | null>(null);
 
@@ -327,17 +330,33 @@ export default function App() {
                 onLoadMoreFeed={() => void store.loadFeed('following', true)}
                 onToggleLikeFeed={(logId) => void store.toggleLikeFeedItem(logId)}
                 onOpenFeedBook={handleOpenFeedBook}
+                onFindReaders={() => {
+                  setSearchScope('readers');
+                  setActiveTab('busca');
+                }}
+                onLoadNoteComments={store.loadNoteComments}
+                onAddNoteComment={store.createNoteComment}
+                onSaveQuoteFromFeed={store.saveQuoteFromFeed}
+                receivedRecommendations={store.receivedRecommendations}
+                onRespondRecommendation={(recId, status) =>
+                  store.respondBookRecommendation(recId, status, true)
+                }
               />
             )}
 
             {activeTab === 'busca' && (
               <SearchScreen
                 userId={store.user.id}
+                scope={searchScope}
+                onScopeChange={setSearchScope}
                 libraryBooks={store.books}
                 popularBooks={store.popularBooks}
                 onSearchCatalog={store.searchCatalog}
+                onSearchReaders={store.searchReaders}
+                onToggleFollow={store.toggleFollowReader}
                 onAddToShelf={store.addBookToShelf}
                 onSelectBook={(book) => handleOpenBookDetails(book, 'busca')}
+                onRecommendBook={(book) => setRecommendBook(book)}
                 onOpenLogModal={() => setLogModalOpen(true)}
               />
             )}
@@ -457,6 +476,15 @@ export default function App() {
           profile={store.profile}
           onClose={() => setGoalModalOpen(false)}
           onSave={store.updateGoals}
+        />
+      )}
+
+      {recommendBook && (
+        <RecommendBookModal
+          book={recommendBook}
+          onClose={() => setRecommendBook(null)}
+          onSearchReaders={store.searchReaders}
+          onSend={store.sendBookRecommendation}
         />
       )}
     </div>

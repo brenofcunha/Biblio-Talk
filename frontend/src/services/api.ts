@@ -45,6 +45,20 @@ export type User = {
   bannerUrl?: string | null
   location?: string | null
   top4BookIds?: string[]
+  followersCount?: number
+  followingCount?: number
+}
+
+export type ReaderSearchResult = {
+  id: string
+  username: string
+  displayName: string
+  bio?: string | null
+  avatarUrl?: string | null
+  location?: string | null
+  booksReadCount: number
+  followersCount: number
+  isFollowing: boolean
 }
 
 export type PrivacySettings = {
@@ -95,7 +109,7 @@ export type BookDetails = Book & {
 export type FeedItem = {
   id: string
   createdAt: string
-  source?: 'log' | 'review'
+  source?: 'log' | 'review' | 'note'
   user: { username: string }
   bookId?: string
   book: { title: string; authors: string[]; coverUrl?: string | null }
@@ -104,6 +118,10 @@ export type FeedItem = {
   containsSpoilers: boolean
   likesCount: number
   commentsCount?: number
+  noteType?: 'quote' | 'reflection' | 'vocabulary'
+  pageNumber?: number | null
+  imageUrl?: string | null
+  shareSlug?: string | null
 }
 
 export type FeedPage = { items: FeedItem[]; nextCursor?: string; limit: number }
@@ -138,13 +156,31 @@ export type ReadingNote = {
   username?: string
   bookId?: string | null
   readingSessionId?: string | null
+  noteType?: 'quote' | 'reflection' | 'vocabulary'
+  pageNumber?: number | null
+  imageUrl?: string | null
+  visibility?: 'private' | 'followers' | 'public'
+  shareSlug?: string | null
   content: string
   isPublished: boolean
   publishedAt?: string | null
   createdAt: string
   updatedAt: string
+  likesCount?: number
+  commentsCount?: number
+  likedByMe?: boolean
   tags?: ReadingNoteTag[]
   quotes?: ReadingNoteQuote[]
+}
+
+export type NoteComment = {
+  id: string
+  noteId: string
+  userId: string
+  username: string
+  content: string
+  hasSpoiler: boolean
+  createdAt: string
 }
 
 export type ReadingList = {
@@ -254,7 +290,7 @@ export async function request<T>(path: string, init: RequestInit = {}, retried =
   const baseUrl = getApiBaseUrl()
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
-  if (init.body !== undefined && !headers.has('Content-Type')) {
+  if (init.body !== undefined && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
 
@@ -585,6 +621,9 @@ export function getNote(noteId: string) {
 export function createNote(payload: {
   bookId?: string
   readingSessionId?: string
+  noteType?: 'quote' | 'reflection' | 'vocabulary'
+  pageNumber?: number
+  visibility?: 'private' | 'followers' | 'public'
   content: string
 }) {
   return request<ReadingNote>('/api/v1/notes/', {
@@ -593,11 +632,69 @@ export function createNote(payload: {
   })
 }
 
-export function updateNote(noteId: string, content: string) {
+export function updateNote(
+  noteId: string,
+  payload:
+    | string
+    | {
+        content: string
+        noteType?: 'quote' | 'reflection' | 'vocabulary'
+        pageNumber?: number
+        visibility?: 'private' | 'followers' | 'public'
+      },
+) {
+  const body = typeof payload === 'string' ? { content: payload } : payload
   return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}`, {
     method: 'PUT',
-    body: JSON.stringify({ content }),
+    body: JSON.stringify(body),
   })
+}
+
+export function uploadNoteImage(noteId: string, file: File) {
+  const form = new FormData()
+  form.append('image', file)
+  return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}/image`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function deleteNoteImage(noteId: string) {
+  return request<ReadingNote>(`/api/v1/notes/${encodeURIComponent(noteId)}/image`, {
+    method: 'DELETE',
+  })
+}
+
+export function likeNote(noteId: string) {
+  return request<{ liked: boolean; likesCount: number }>(
+    `/api/v1/notes/${encodeURIComponent(noteId)}/like`,
+    { method: 'POST' },
+  )
+}
+
+export function unlikeNote(noteId: string) {
+  return request<{ liked: boolean; likesCount: number }>(
+    `/api/v1/notes/${encodeURIComponent(noteId)}/like`,
+    { method: 'DELETE' },
+  )
+}
+
+export function listNoteComments(noteId: string) {
+  return request<NoteComment[]>(`/api/v1/notes/${encodeURIComponent(noteId)}/comments`)
+}
+
+export function addNoteComment(noteId: string, content: string, hasSpoiler = false) {
+  return request<NoteComment>(`/api/v1/notes/${encodeURIComponent(noteId)}/comments`, {
+    method: 'POST',
+    body: JSON.stringify({ content, hasSpoiler }),
+  })
+}
+
+export function deleteNoteComment(noteId: string, commentId: string) {
+  return request<null>(
+    `/api/v1/notes/${encodeURIComponent(noteId)}/comments/${encodeURIComponent(commentId)}`,
+    { method: 'DELETE' },
+  )
 }
 
 export function deleteNote(noteId: string) {
@@ -639,4 +736,77 @@ export function addBookToList(listId: string, bookId: string, position = 1) {
     method: 'POST',
     body: JSON.stringify({ bookId, position }),
   })
+}
+
+export function uploadBookCover(bookId: string, file: File) {
+  const form = new FormData()
+  form.append('cover', file)
+  return request<Book>(`/api/v1/books/${encodeURIComponent(bookId)}/cover`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function searchReaders(query: string, limit = 20) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (query.trim()) params.set('q', query.trim())
+  return request<ReaderSearchResult[]>(`/api/v1/users/search?${params.toString()}`)
+}
+
+export function getUserFollowers(userId: string) {
+  return request<SocialUser[]>(`/api/v1/users/${encodeURIComponent(userId)}/followers`)
+}
+
+export function getUserFollowing(userId: string) {
+  return request<SocialUser[]>(`/api/v1/users/${encodeURIComponent(userId)}/following`)
+}
+
+export type ReceivedRecommendation = {
+  id: string
+  status: 'pending' | 'accepted' | 'dismissed'
+  message?: string | null
+  createdAt: string
+  sender: {
+    id: string
+    username: string
+    displayName: string
+    avatarUrl?: string | null
+  }
+  book: {
+    id: string
+    title: string
+    authors: string[]
+    coverUrl?: string | null
+  }
+}
+
+export function sendBookRecommendations(payload: {
+  bookId: string
+  recipientIds: string[]
+  message?: string
+}) {
+  return request<unknown[]>('/api/v1/recommendations/', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function getReceivedRecommendations(status: '' | 'pending' | 'accepted' | 'dismissed' = 'pending', limit = 20) {
+  const params = new URLSearchParams({ limit: String(limit) })
+  if (status) params.set('status', status)
+  return request<ReceivedRecommendation[]>(`/api/v1/recommendations/received?${params.toString()}`)
+}
+
+export function updateRecommendationStatus(
+  recId: string,
+  status: 'accepted' | 'dismissed',
+  addToShelf = true,
+) {
+  return request<{ id: string; bookId: string; status: string; addedToTbr: boolean }>(
+    `/api/v1/recommendations/${encodeURIComponent(recId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ status, addToShelf }),
+    },
+  )
 }

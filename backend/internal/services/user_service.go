@@ -48,6 +48,10 @@ func (s *UserService) GetPublicProfile(ctx context.Context, username string, yea
 		return nil, err
 	}
 	profile := userProfileData(user, false)
+	if followers, following, err := s.users.GetFollowCounts(ctx, user.ID); err == nil {
+		profile["followersCount"] = followers
+		profile["followingCount"] = following
+	}
 	if privacy.Favorites != "public" {
 		delete(profile, "top4BookIds")
 	}
@@ -71,6 +75,10 @@ func (s *UserService) GetMyProfile(ctx context.Context, userID string, year int)
 		return nil, err
 	}
 	profile := userProfileData(user, true)
+	if followers, following, err := s.users.GetFollowCounts(ctx, user.ID); err == nil {
+		profile["followersCount"] = followers
+		profile["followingCount"] = following
+	}
 	profile["stats"] = stats
 	privacy, err := s.users.GetPrivacy(ctx, user.ID)
 	if err != nil {
@@ -265,6 +273,13 @@ func (s *UserService) Export(ctx context.Context, userID string) (map[string]int
 
 func (s *UserService) DeleteAccount(ctx context.Context, userID string) error {
 	return s.users.DeleteAccount(ctx, userID)
+}
+
+func (s *UserService) SearchUsers(ctx context.Context, viewerID, query string, limit int) ([]map[string]interface{}, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	return s.users.SearchUsers(ctx, viewerID, query, limit)
 }
 
 func userProfileData(user *models.User, includeEmail bool) map[string]interface{} {

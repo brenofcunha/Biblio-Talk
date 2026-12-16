@@ -44,22 +44,25 @@ func main() {
 	feedRepo := repositories.NewFeedRepository(db)
 	statsRepo := repositories.NewStatsRepository(db)
 	diaryRepo := repositories.NewDiaryRepository(db)
+	recRepo := repositories.NewRecommendationRepository(db)
 
 	statsPool := async.NewStatsWorkerPool(statsRepo, logger, 4, 200)
 	defer statsPool.Shutdown()
 
 	mailer := services.NewSMTPMailer(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPFrom)
+	storageSvc := services.NewSupabaseStorageService(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey, cfg.SupabaseCoversBucket, cfg.SupabaseNotesBucket)
 	authSvc := services.NewAuthService(userRepo, authRepo, mailer, cfg.JWTSecret, cfg.JWTExpiration, cfg.RefreshTokenExpiration, cfg.FrontendURL)
 	usersSvc := services.NewUserService(userRepo, statsRepo)
-	booksSvc := services.NewBookService(bookRepo, cfg.OpenLibraryURL, cfg.GoogleBooksURL, cfg.GoogleBooksAPIKey)
+	booksSvc := services.NewBookService(bookRepo, cfg.OpenLibraryURL, cfg.GoogleBooksURL, cfg.GoogleBooksAPIKey).WithStorage(storageSvc)
 	logsSvc := services.NewLogService(db, logRepo, shelfRepo, userRepo, statsPool)
 	shelfSvc := services.NewShelfService(shelfRepo)
 	listSvc := services.NewListService(listRepo)
 	feedSvc := services.NewFeedService(feedRepo)
 	statsSvc := services.NewStatsService(statsRepo)
-	diarySvc := services.NewDiaryService(diaryRepo)
+	diarySvc := services.NewDiaryService(diaryRepo).WithStorage(storageSvc)
+	recSvc := services.NewRecommendationService(recRepo)
 
-	h := handlers.New(cfg, db, userRepo, authSvc, usersSvc, booksSvc, logsSvc, shelfSvc, listSvc, feedSvc, statsSvc, diarySvc)
+	h := handlers.New(cfg, db, userRepo, authSvc, usersSvc, booksSvc, logsSvc, shelfSvc, listSvc, feedSvc, statsSvc, diarySvc).WithRecommendations(recSvc)
 	app := router.Build(cfg, h, logger)
 
 	go func() {

@@ -6,7 +6,11 @@ export type SessionApiStatus = 'want_to_read' | 'reading' | 'read' | 'abandoned'
 
 export type NoteType = 'quote' | 'reflection' | 'vocabulary';
 
+export type NoteVisibility = 'private' | 'followers' | 'public';
+
 export type NavTab = 'inicio' | 'busca' | 'biblioteca' | 'notas' | 'perfil';
+
+export type SearchScope = 'books' | 'readers';
 
 export type FeedMode = 'following' | 'global' | 'reviews';
 
@@ -26,6 +30,8 @@ export interface UserProfileView {
   dailyPagesGoal: number;
   pagesReadYear: number;
   currentStreakDays: number;
+  followersCount: number;
+  followingCount: number;
   theme: 'light' | 'dark';
 }
 
@@ -62,6 +68,9 @@ export interface ReadingNoteItem {
   content: string;
   quote: string;
   quoteId?: string;
+  imageUrl?: string | null;
+  visibility: NoteVisibility;
+  shareSlug?: string | null;
   isPublished: boolean;
   createdAt: string;
   updatedAt: string;

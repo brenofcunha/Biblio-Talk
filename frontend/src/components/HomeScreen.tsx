@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import type { FeedItem } from '../services/api';
+import { useState, type FormEvent } from 'react';
+import { formatDatePtBr } from '../lib/date';
+import type { FeedItem, NoteComment, ReceivedRecommendation } from '../services/api';
 import type {
   BookItem,
   FeedMode,
@@ -29,6 +30,12 @@ interface HomeScreenProps {
   onLoadMoreFeed: () => void;
   onToggleLikeFeed: (logId: string) => void;
   onOpenFeedBook: (item: FeedItem) => void;
+  onFindReaders: () => void;
+  onLoadNoteComments: (noteId: string) => Promise<NoteComment[]>;
+  onAddNoteComment: (noteId: string, content: string, hasSpoiler: boolean) => Promise<NoteComment | null>;
+  onSaveQuoteFromFeed: (item: FeedItem) => Promise<void>;
+  receivedRecommendations: ReceivedRecommendation[];
+  onRespondRecommendation: (recId: string, status: 'accepted' | 'dismissed') => Promise<void>;
 }
 
 const FEED_TABS: { id: FeedMode; label: string }[] = [
@@ -57,8 +64,59 @@ export function HomeScreen({
   onLoadMoreFeed,
   onToggleLikeFeed,
   onOpenFeedBook,
+  onFindReaders,
+  onLoadNoteComments,
+  onAddNoteComment,
+  onSaveQuoteFromFeed,
+  receivedRecommendations,
+  onRespondRecommendation,
 }: HomeScreenProps) {
+  const [respondingRecId, setRespondingRecId] = useState<string | null>(null);
   const [revealedSpoilers, setRevealedSpoilers] = useState<Set<string>>(() => new Set());
+  const [openCommentsId, setOpenCommentsId] = useState<string | null>(null);
+  const [commentsByNote, setCommentsByNote] = useState<Record<string, NoteComment[]>>({});
+  const [loadingCommentsId, setLoadingCommentsId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState('');
+  const [commentHasSpoiler, setCommentHasSpoiler] = useState(false);
+  const [submittingComment, setSubmittingComment] = useState(false);
+
+  const toggleNoteComments = async (noteId: string) => {
+    if (openCommentsId === noteId) {
+      setOpenCommentsId(null);
+      return;
+    }
+    setOpenCommentsId(noteId);
+    setCommentDraft('');
+    setCommentHasSpoiler(false);
+    if (!commentsByNote[noteId]) {
+      setLoadingCommentsId(noteId);
+      try {
+        const list = await onLoadNoteComments(noteId);
+        setCommentsByNote((prev) => ({ ...prev, [noteId]: list }));
+      } finally {
+        setLoadingCommentsId(null);
+      }
+    }
+  };
+
+  const handleSubmitComment = async (e: FormEvent, noteId: string) => {
+    e.preventDefault();
+    if (!commentDraft.trim()) return;
+    setSubmittingComment(true);
+    try {
+      const created = await onAddNoteComment(noteId, commentDraft.trim(), commentHasSpoiler);
+      if (created) {
+        setCommentsByNote((prev) => ({
+          ...prev,
+          [noteId]: [...(prev[noteId] ?? []), created],
+        }));
+        setCommentDraft('');
+        setCommentHasSpoiler(false);
+      }
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
 
   const readingBooks = books.filter((b) => b.status === 'reading');
   const wantToReadBooks = books.filter((b) => b.status === 'want_to_read');
@@ -281,13 +339,22 @@ export function HomeScreen({
                   : 'Registre uma leitura com avaliação ou resenha para aparecer aqui.'}
               </p>
               {feedMode === 'following' && (
-                <button
-                  type="button"
-                  onClick={() => onFeedModeChange('global')}
-                  className="self-start mt-1 min-h-[38px] px-3.5 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-semibold hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
-                >
-                  Ver atividade global
-                </button>
+                <div className="flex flex-wrap items-center gap-2 mt-1">
+                  <button
+                    type="button"
+                    onClick={onFindReaders}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-semibold hover:opacity-90"
+                  >
+                    Encontrar leitores
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onFeedModeChange('global')}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-semibold hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  >
+                    Ver atividade global
+                  </button>
+                </div>
               )}
             </div>
           ) : (
@@ -311,10 +378,17 @@ export function HomeScreen({
                         </strong>{' '}
                         {item.source === 'review'
                           ? 'publicou uma resenha'
-                          : 'registrou uma leitura'}
+                          : item.source === 'note'
+                            ? item.noteType === 'quote'
+                              ? 'compartilhou uma citação'
+                              : item.noteType === 'vocabulary'
+                                ? 'compartilhou um vocabulário'
+                                : 'compartilhou uma reflexão'
+                            : 'registrou uma leitura'}
+                        {item.source === 'note' && item.pageNumber ? ` · p. ${item.pageNumber}` : ''}
                       </span>
                       <time className="shrink-0 tabular-nums">
-                        {new Date(item.createdAt).toLocaleDateString('pt-BR')}
+                        {formatDatePtBr(item.createdAt, 'Recentemente')}
                       </time>
                     </div>
 
@@ -344,6 +418,14 @@ export function HomeScreen({
                       </div>
                     </button>
 
+                    {item.imageUrl && (
+                      <img
+                        src={item.imageUrl}
+                        alt={`Imagem anexada em ${item.book?.title || 'nota'}`}
+                        className="w-full max-h-64 object-cover rounded-lg border border-light-outline-variant/60 dark:border-dark-outline-variant/60"
+                      />
+                    )}
+
                     {item.reviewText && (
                       spoilerHidden ? (
                         <div className="p-3 rounded-lg bg-light-surface-container dark:bg-dark-surface-container flex items-center justify-between gap-3">
@@ -358,6 +440,10 @@ export function HomeScreen({
                             Revelar
                           </button>
                         </div>
+                      ) : item.source === 'note' && item.noteType === 'quote' ? (
+                        <blockquote className="py-2.5 px-3.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container font-headline italic text-[15px] leading-6 text-light-on-surface dark:text-dark-on-surface whitespace-pre-line">
+                          “{item.reviewText}”
+                        </blockquote>
                       ) : (
                         <p className="font-body text-[13px] leading-5 text-light-on-surface dark:text-dark-on-surface whitespace-pre-line">
                           {item.reviewText}
@@ -365,37 +451,138 @@ export function HomeScreen({
                       )
                     )}
 
-                    <div className="flex items-center gap-4 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
-                      <button
-                        type="button"
-                        onClick={() => onToggleLikeFeed(item.id)}
-                        className={`inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors ${
-                          liked
-                            ? 'text-light-primary dark:text-dark-primary font-semibold'
-                            : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
-                        }`}
-                      >
-                        <span
-                          className="material-symbols-outlined text-[17px]"
-                          style={{ fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0" }}
-                          aria-hidden="true"
+                    <div className="flex items-center justify-between gap-3 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
+                      <div className="flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={() => onToggleLikeFeed(item.id)}
+                          className={`inline-flex items-center gap-1.5 text-[12px] font-medium transition-colors ${
+                            liked
+                              ? 'text-light-primary dark:text-dark-primary font-semibold'
+                              : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'
+                          }`}
                         >
-                          favorite
-                        </span>
-                        <span className="tabular-nums">{item.likesCount}</span>
-                      </button>
+                          <span
+                            className="material-symbols-outlined text-[17px]"
+                            style={{ fontVariationSettings: liked ? "'FILL' 1" : "'FILL' 0" }}
+                            aria-hidden="true"
+                          >
+                            favorite
+                          </span>
+                          <span className="tabular-nums">{item.likesCount}</span>
+                        </button>
 
-                      <button
-                        type="button"
-                        onClick={() => onOpenFeedBook(item)}
-                        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
-                      >
-                        <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
-                          chat_bubble
-                        </span>
-                        <span className="tabular-nums">{item.commentsCount ?? 0}</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            item.source === 'note'
+                              ? void toggleNoteComments(item.id)
+                              : onOpenFeedBook(item)
+                          }
+                          className="inline-flex items-center gap-1.5 text-[12px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface"
+                        >
+                          <span className="material-symbols-outlined text-[17px]" aria-hidden="true">
+                            chat_bubble
+                          </span>
+                          <span className="tabular-nums">{item.commentsCount ?? 0}</span>
+                        </button>
+                      </div>
+
+                      {item.source === 'note' && item.bookId && (
+                        <button
+                          type="button"
+                          onClick={() => void onSaveQuoteFromFeed(item)}
+                          className="inline-flex items-center gap-1 text-[12px] font-medium text-light-primary dark:text-dark-primary hover:underline"
+                        >
+                          <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                            bookmark_add
+                          </span>
+                          <span>Salvar citação</span>
+                        </button>
+                      )}
                     </div>
+
+                    {item.source === 'note' && openCommentsId === item.id && (
+                      <div className="pt-2 border-t border-light-outline-variant/50 dark:border-dark-outline-variant/50 flex flex-col gap-2.5">
+                        {loadingCommentsId === item.id ? (
+                          <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Carregando comentários...
+                          </p>
+                        ) : (commentsByNote[item.id] ?? []).length === 0 ? (
+                          <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                            Seja o primeiro a comentar nesta nota.
+                          </p>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {(commentsByNote[item.id] ?? []).map((comment) => {
+                              const hideCommentSpoiler =
+                                comment.hasSpoiler && !revealedSpoilers.has(`c-${comment.id}`);
+                              return (
+                                <div
+                                  key={comment.id}
+                                  className="p-2.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[12px] flex flex-col gap-1"
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <strong className="font-semibold">@{comment.username}</strong>
+                                    <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                                      {formatDatePtBr(comment.createdAt, 'Agora')}
+                                    </span>
+                                  </div>
+                                  {hideCommentSpoiler ? (
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="text-light-on-surface-variant dark:text-dark-on-surface-variant italic">
+                                        Comentário marcado com spoiler
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => revealSpoiler(`c-${comment.id}`)}
+                                        className="font-semibold text-light-primary dark:text-dark-primary hover:underline"
+                                      >
+                                        Revelar
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <p className="whitespace-pre-line">{comment.content}</p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <form
+                          onSubmit={(e) => void handleSubmitComment(e, item.id)}
+                          className="flex flex-col gap-2 pt-1"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={commentDraft}
+                              onChange={(e) => setCommentDraft(e.target.value)}
+                              placeholder="Escreva um comentário..."
+                              maxLength={2000}
+                              className="flex-1 min-h-[38px] px-3 py-1.5 rounded-lg bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant text-[13px]"
+                            />
+                            <button
+                              type="submit"
+                              disabled={submittingComment || !commentDraft.trim()}
+                              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-semibold disabled:opacity-50"
+                            >
+                              Enviar
+                            </button>
+                          </div>
+                          <label className="inline-flex items-center gap-1.5 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={commentHasSpoiler}
+                              onChange={(e) => setCommentHasSpoiler(e.target.checked)}
+                              className="accent-light-primary dark:accent-dark-primary"
+                            />
+                            <span>Contém spoiler</span>
+                          </label>
+                        </form>
+                      </div>
+                    )}
                   </article>
                 );
               })}
@@ -415,8 +602,98 @@ export function HomeScreen({
         </section>
       </div>
 
-      {/* Secondary column: Próximas leituras, Meta anual, notas recentes e populares */}
+      {/* Secondary column: Indicações recebidas, Próximas leituras, Meta anual, notas recentes e populares */}
       <div className="lg:col-span-5 flex flex-col gap-7">
+        {receivedRecommendations.length > 0 && (
+          <section className="flex flex-col gap-3">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="font-headline text-[20px] leading-[26px] font-semibold text-light-on-surface dark:text-dark-on-surface">
+                Indicações recebidas
+              </h2>
+              <span className="font-mono text-[12px] px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container tabular-nums">
+                {receivedRecommendations.length}
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-2.5">
+              {receivedRecommendations.slice(0, 4).map((rec) => {
+                const busy = respondingRecId === rec.id;
+                const recAuthors = Array.isArray(rec.book?.authors)
+                  ? rec.book.authors.join(', ')
+                  : 'Autor desconhecido';
+                return (
+                  <article
+                    key={rec.id}
+                    className="p-3.5 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-2.5"
+                  >
+                    <div className="flex items-start gap-3">
+                      <BookCover
+                        title={rec.book.title}
+                        author={recAuthors}
+                        coverUrl={rec.book.coverUrl}
+                        size="sm"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          Indicado por{' '}
+                          <strong className="text-light-primary dark:text-dark-primary">
+                            @{rec.sender.username}
+                          </strong>
+                        </p>
+                        <h3 className="font-title text-[14px] font-semibold truncate">
+                          {rec.book.title}
+                        </h3>
+                        <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+                          {recAuthors}
+                        </p>
+                      </div>
+                    </div>
+
+                    {rec.message && (
+                      <p className="text-[12px] italic text-light-on-surface dark:text-dark-on-surface bg-light-surface-container dark:bg-dark-surface-container px-2.5 py-1.5 rounded-lg">
+                        “{rec.message}”
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setRespondingRecId(rec.id);
+                          try {
+                            await onRespondRecommendation(rec.id, 'accepted');
+                          } finally {
+                            setRespondingRecId(null);
+                          }
+                        }}
+                        className="flex-1 min-h-[36px] px-3 py-1.5 rounded-lg bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[12px] font-semibold hover:opacity-90 disabled:opacity-50"
+                      >
+                        {busy ? 'Salvando...' : '+ Quero ler'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={async () => {
+                          setRespondingRecId(rec.id);
+                          try {
+                            await onRespondRecommendation(rec.id, 'dismissed');
+                          } finally {
+                            setRespondingRecId(null);
+                          }
+                        }}
+                        className="min-h-[36px] px-3 py-1.5 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[12px] font-semibold hover:bg-light-surface-container dark:hover:bg-dark-surface-container disabled:opacity-50"
+                      >
+                        Dispensar
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
         <section className="flex flex-col gap-3">
           <div className="flex items-baseline justify-between gap-2">
             <h2 className="font-headline text-[20px] leading-[26px] font-semibold text-light-on-surface dark:text-dark-on-surface">

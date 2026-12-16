@@ -1,8 +1,12 @@
 package handlers
 
 import (
+	"errors"
+	"io"
+
 	"github.com/gofiber/fiber/v2"
 	"lume_api/internal/dto"
+	"lume_api/internal/services"
 	"lume_api/internal/utils"
 )
 
@@ -153,11 +157,115 @@ func (h *Handler) UpdateNote(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	note, err := h.Diary.UpdateNote(ctx, c.Locals("userId").(string), c.Params("id"), req.Content)
+	note, err := h.Diary.UpdateNoteFull(ctx, c.Locals("userId").(string), c.Params("id"), req)
 	if err != nil {
 		return mapError(c, err, "Falha ao atualizar anotação")
 	}
 	return utils.Success(c, fiber.StatusOK, note, "Anotação atualizada")
+}
+
+func (h *Handler) GetNoteBySlug(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	viewerID, _ := c.Locals("userId").(string)
+	note, err := h.Diary.GetNoteBySlug(ctx, viewerID, c.Params("slug"))
+	if err != nil {
+		return mapError(c, err, "Anotação compartilhada não encontrada")
+	}
+	return utils.Success(c, fiber.StatusOK, note, "Anotação carregada")
+}
+
+func (h *Handler) UploadNoteImage(c *fiber.Ctx) error {
+	fileHeader, err := c.FormFile("image")
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "missingFile", "Envie uma imagem no campo image", err.Error())
+	}
+	if fileHeader.Size > 5*1024*1024 {
+		return utils.Fail(c, fiber.StatusBadRequest, "fileTooLarge", "A imagem deve ter no máximo 5 MB", "")
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Não foi possível abrir o arquivo enviado", err.Error())
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 5*1024*1024+1))
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Falha ao ler imagem", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	note, err := h.Diary.UploadNoteImage(ctx, c.Locals("userId").(string), c.Params("id"), fileHeader.Header.Get("Content-Type"), data)
+	if err != nil {
+		if errors.Is(err, services.ErrStorageNotReady) {
+			return utils.Fail(c, fiber.StatusServiceUnavailable, "storageUnavailable", err.Error(), "")
+		}
+		return mapError(c, err, "Falha ao anexar imagem à anotação")
+	}
+	return utils.Success(c, fiber.StatusOK, note, "Imagem anexada à anotação")
+}
+
+func (h *Handler) DeleteNoteImage(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	note, err := h.Diary.DeleteNoteImage(ctx, c.Locals("userId").(string), c.Params("id"))
+	if err != nil {
+		return mapError(c, err, "Falha ao remover imagem da anotação")
+	}
+	return utils.Success(c, fiber.StatusOK, note, "Imagem removida")
+}
+
+func (h *Handler) LikeNote(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	count, err := h.Diary.LikeNote(ctx, c.Locals("userId").(string), c.Params("id"))
+	if err != nil {
+		return mapError(c, err, "Falha ao curtir anotação")
+	}
+	return utils.Success(c, fiber.StatusOK, map[string]interface{}{"liked": true, "likesCount": count}, "Anotação curtida")
+}
+
+func (h *Handler) UnlikeNote(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	count, err := h.Diary.UnlikeNote(ctx, c.Locals("userId").(string), c.Params("id"))
+	if err != nil {
+		return mapError(c, err, "Falha ao remover curtida")
+	}
+	return utils.Success(c, fiber.StatusOK, map[string]interface{}{"liked": false, "likesCount": count}, "Curtida removida")
+}
+
+func (h *Handler) ListNoteComments(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	viewerID, _ := c.Locals("userId").(string)
+	comments, err := h.Diary.ListNoteComments(ctx, viewerID, c.Params("id"))
+	if err != nil {
+		return mapError(c, err, "Falha ao carregar comentários")
+	}
+	return utils.Success(c, fiber.StatusOK, comments, "Comentários carregados")
+}
+
+func (h *Handler) AddNoteComment(c *fiber.Ctx) error {
+	var req dto.CreateNoteCommentRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidBody", "JSON inválido", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	comment, err := h.Diary.AddNoteComment(ctx, c.Locals("userId").(string), c.Params("id"), req)
+	if err != nil {
+		return mapError(c, err, "Falha ao adicionar comentário")
+	}
+	return utils.Success(c, fiber.StatusCreated, comment, "Comentário publicado")
+}
+
+func (h *Handler) DeleteNoteComment(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	if err := h.Diary.DeleteNoteComment(ctx, c.Locals("userId").(string), c.Params("id"), c.Params("commentId")); err != nil {
+		return mapError(c, err, "Falha ao remover comentário")
+	}
+	return utils.Success(c, fiber.StatusOK, nil, "Comentário removido")
 }
 
 func (h *Handler) DeleteNote(c *fiber.Ctx) error {

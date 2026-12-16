@@ -18,11 +18,17 @@ var (
 )
 
 type DiaryService struct {
-	repo *repositories.DiaryRepository
+	repo    *repositories.DiaryRepository
+	storage *SupabaseStorageService
 }
 
 func NewDiaryService(repo *repositories.DiaryRepository) *DiaryService {
 	return &DiaryService{repo: repo}
+}
+
+func (s *DiaryService) WithStorage(storage *SupabaseStorageService) *DiaryService {
+	s.storage = storage
+	return s
 }
 
 func validSessionStatus(status string) bool {
@@ -158,6 +164,14 @@ func (s *DiaryService) ReadingHistory(ctx context.Context, userID, sessionID str
 	return s.repo.ListReadingHistory(ctx, userID, sessionID)
 }
 
+func validNoteType(t string) bool {
+	return t == "quote" || t == "reflection" || t == "vocabulary"
+}
+
+func validNoteVisibility(v string) bool {
+	return v == "private" || v == "followers" || v == "public"
+}
+
 func (s *DiaryService) CreateNote(ctx context.Context, userID string, req dto.PrivateNoteRequest) (*models.PrivateNote, error) {
 	if (req.BookID == nil) == (req.ReadingSessionID == nil) {
 		return nil, fmt.Errorf("%w: informe bookId ou readingSessionId", ErrInvalidDiaryData)
@@ -165,8 +179,26 @@ func (s *DiaryService) CreateNote(ctx context.Context, userID string, req dto.Pr
 	if len(strings.TrimSpace(req.Content)) == 0 || len(req.Content) > 10000 {
 		return nil, fmt.Errorf("%w: content é obrigatório e deve ter até 10000 caracteres", ErrInvalidDiaryData)
 	}
+	noteType := strings.TrimSpace(req.NoteType)
+	if noteType == "" {
+		noteType = "reflection"
+	}
+	if !validNoteType(noteType) {
+		return nil, fmt.Errorf("%w: noteType deve ser quote, reflection ou vocabulary", ErrInvalidDiaryData)
+	}
+	visibility := strings.TrimSpace(req.Visibility)
+	if visibility == "" {
+		visibility = "private"
+	}
+	if !validNoteVisibility(visibility) {
+		return nil, fmt.Errorf("%w: visibility deve ser private, followers ou public", ErrInvalidDiaryData)
+	}
+	if req.PageNumber != nil && *req.PageNumber < 0 {
+		return nil, fmt.Errorf("%w: pageNumber não pode ser negativo", ErrInvalidDiaryData)
+	}
 	return s.repo.CreatePrivateNote(ctx, userID, models.PrivateNote{
-		BookID: req.BookID, ReadingSessionID: req.ReadingSessionID, Content: req.Content,
+		BookID: req.BookID, ReadingSessionID: req.ReadingSessionID,
+		NoteType: noteType, PageNumber: req.PageNumber, Visibility: visibility, Content: req.Content,
 	})
 }
 
@@ -174,15 +206,89 @@ func (s *DiaryService) GetNote(ctx context.Context, userID, id string) (*models.
 	return s.repo.GetPrivateNote(ctx, userID, id)
 }
 
+func (s *DiaryService) GetNoteBySlug(ctx context.Context, viewerID, slug string) (*models.PrivateNote, error) {
+	return s.repo.GetPrivateNoteBySlug(ctx, viewerID, strings.TrimSpace(slug))
+}
+
 func (s *DiaryService) ListNotes(ctx context.Context, userID, query string, limit int) ([]models.PrivateNote, error) {
 	return s.repo.ListPrivateNotes(ctx, userID, strings.TrimSpace(query), limit)
 }
 
 func (s *DiaryService) UpdateNote(ctx context.Context, userID, id, content string) (*models.PrivateNote, error) {
-	if len(strings.TrimSpace(content)) == 0 || len(content) > 10000 {
+	return s.UpdateNoteFull(ctx, userID, id, dto.UpdatePrivateNoteRequest{Content: content})
+}
+
+func (s *DiaryService) UpdateNoteFull(ctx context.Context, userID, id string, req dto.UpdatePrivateNoteRequest) (*models.PrivateNote, error) {
+	if len(strings.TrimSpace(req.Content)) == 0 || len(req.Content) > 10000 {
 		return nil, fmt.Errorf("%w: content é obrigatório e deve ter até 10000 caracteres", ErrInvalidDiaryData)
 	}
-	return s.repo.UpdatePrivateNote(ctx, userID, id, content)
+	if req.NoteType != nil && !validNoteType(*req.NoteType) {
+		return nil, fmt.Errorf("%w: noteType deve ser quote, reflection ou vocabulary", ErrInvalidDiaryData)
+	}
+	if req.Visibility != nil && !validNoteVisibility(*req.Visibility) {
+		return nil, fmt.Errorf("%w: visibility deve ser private, followers ou public", ErrInvalidDiaryData)
+	}
+	if req.PageNumber != nil && *req.PageNumber < 0 {
+		return nil, fmt.Errorf("%w: pageNumber não pode ser negativo", ErrInvalidDiaryData)
+	}
+	return s.repo.UpdatePrivateNote(ctx, userID, id, req.Content, req.NoteType, req.PageNumber, req.Visibility)
+}
+
+func (s *DiaryService) UploadNoteImage(ctx context.Context, userID, noteID, contentType string, data []byte) (*models.PrivateNote, error) {
+	if s.storage == nil || !s.storage.IsConfigured() {
+		return nil, ErrStorageNotReady
+	}
+	if len(data) < minValidImageBytes || len(data) > maxNoteImageBytes {
+		return nil, fmt.Errorf("%w: envie uma imagem PNG, JPEG ou WebP de até 5 MB", ErrInvalidDiaryData)
+	}
+	ct := strings.TrimSpace(contentType)
+	if idx := strings.Index(ct, ";"); idx > 0 {
+		ct = strings.TrimSpace(ct[:idx])
+	}
+	ext, ok := extensionForImageContentType(ct)
+	if !ok {
+		return nil, fmt.Errorf("%w: formato de imagem não suportado (use PNG, JPEG ou WebP)", ErrInvalidDiaryData)
+	}
+	objectPath := fmt.Sprintf("%s/%s%s", userID, noteID, ext)
+	publicURL, err := s.storage.UploadObject(ctx, s.storage.NotesBucket(), objectPath, ct, data)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.UpdatePrivateNoteImage(ctx, userID, noteID, publicURL, objectPath)
+}
+
+func (s *DiaryService) DeleteNoteImage(ctx context.Context, userID, noteID string) (*models.PrivateNote, error) {
+	oldPath, note, err := s.repo.ClearPrivateNoteImage(ctx, userID, noteID)
+	if err != nil {
+		return nil, err
+	}
+	if s.storage != nil && oldPath != "" {
+		_ = s.storage.DeleteObject(ctx, s.storage.NotesBucket(), oldPath)
+	}
+	return note, nil
+}
+
+func (s *DiaryService) LikeNote(ctx context.Context, userID, noteID string) (int, error) {
+	return s.repo.LikeNote(ctx, userID, noteID)
+}
+
+func (s *DiaryService) UnlikeNote(ctx context.Context, userID, noteID string) (int, error) {
+	return s.repo.UnlikeNote(ctx, userID, noteID)
+}
+
+func (s *DiaryService) AddNoteComment(ctx context.Context, userID, noteID string, req dto.CreateNoteCommentRequest) (*models.NoteComment, error) {
+	if len(strings.TrimSpace(req.Content)) == 0 || len(req.Content) > 2000 {
+		return nil, fmt.Errorf("%w: comentário é obrigatório e deve ter até 2000 caracteres", ErrInvalidDiaryData)
+	}
+	return s.repo.AddNoteComment(ctx, userID, noteID, req.Content, req.HasSpoiler)
+}
+
+func (s *DiaryService) ListNoteComments(ctx context.Context, viewerID, noteID string) ([]models.NoteComment, error) {
+	return s.repo.ListNoteComments(ctx, viewerID, noteID)
+}
+
+func (s *DiaryService) DeleteNoteComment(ctx context.Context, userID, noteID, commentID string) error {
+	return s.repo.DeleteNoteComment(ctx, userID, noteID, commentID)
 }
 
 func (s *DiaryService) DeleteNote(ctx context.Context, userID, id string) error {

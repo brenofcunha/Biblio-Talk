@@ -125,11 +125,22 @@ type ReadingProgressRequest struct {
 type PrivateNoteRequest struct {
 	BookID           *string `json:"bookId"`
 	ReadingSessionID *string `json:"readingSessionId"`
+	NoteType         string  `json:"noteType"`
+	PageNumber       *int    `json:"pageNumber"`
+	Visibility       string  `json:"visibility"`
 	Content          string  `json:"content"`
 }
 
 type UpdatePrivateNoteRequest struct {
-	Content string `json:"content"`
+	Content    string  `json:"content"`
+	NoteType   *string `json:"noteType"`
+	PageNumber *int    `json:"pageNumber"`
+	Visibility *string `json:"visibility"`
+}
+
+type CreateNoteCommentRequest struct {
+	Content    string `json:"content"`
+	HasSpoiler bool   `json:"hasSpoiler"`
 }
 
 type NoteTagRequest struct {
@@ -189,4 +200,15 @@ type UpsertListItemRequest struct {
 	BookID   string  `json:"bookId"`
 	Position int     `json:"position"`
 	Notes    *string `json:"notes"`
+}
+
+type CreateRecommendationRequest struct {
+	BookID       string   `json:"bookId"`
+	RecipientIDs []string `json:"recipientIds"`
+	Message      *string  `json:"message"`
+}
+
+type UpdateRecommendationStatusRequest struct {
+	Status     string `json:"status"`
+	AddToShelf *bool  `json:"addToShelf"`
 }

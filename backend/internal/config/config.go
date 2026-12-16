@@ -26,6 +26,10 @@ type Config struct {
 	SMTPPassword           string
 	SMTPFrom               string
 	RefreshCookieSecure    bool
+	SupabaseURL            string
+	SupabaseServiceRoleKey string
+	SupabaseCoversBucket   string
+	SupabaseNotesBucket    string
 }
 
 func Load() Config {
@@ -65,6 +69,10 @@ func Load() Config {
 		SMTPPassword:           os.Getenv("SMTP_PASSWORD"),
 		SMTPFrom:               os.Getenv("SMTP_FROM"),
 		RefreshCookieSecure:    getOrDefault("REFRESH_COOKIE_SECURE", "false") == "true",
+		SupabaseURL:            os.Getenv("SUPABASE_URL"),
+		SupabaseServiceRoleKey: os.Getenv("SUPABASE_SERVICE_ROLE_KEY"),
+		SupabaseCoversBucket:   getOrDefault("SUPABASE_STORAGE_COVERS_BUCKET", "book-covers"),
+		SupabaseNotesBucket:    getOrDefault("SUPABASE_STORAGE_NOTES_BUCKET", "note-attachments"),
 	}
 }
 

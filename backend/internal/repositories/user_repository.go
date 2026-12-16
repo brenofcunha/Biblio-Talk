@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -407,6 +408,77 @@ func (r *UserRepository) ListFollowing(ctx context.Context, userID string) ([]ma
 			return nil, err
 		}
 		out = append(out, map[string]interface{}{"id": id, "username": username, "followedAt": followedAt})
+	}
+	return out, rows.Err()
+}
+
+func (r *UserRepository) GetFollowCounts(ctx context.Context, userID string) (int, int, error) {
+	var followers, following int
+	err := r.DB.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*)::int FROM social WHERE following_id=$1),
+			(SELECT count(*)::int FROM social WHERE follower_id=$1)
+	`, userID).Scan(&followers, &following)
+	return followers, following, err
+}
+
+func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string, limit int) ([]map[string]interface{}, error) {
+	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
+	pattern := "%" + clean + "%"
+	rows, err := r.DB.Query(ctx, `
+		SELECT
+			u.id,
+			u.username,
+			COALESCE(NULLIF(trim(u.display_name), ''), u.username) AS display_name,
+			u.bio,
+			u.avatar_url,
+			u.location,
+			(SELECT count(*)::int FROM shelves sh WHERE sh.user_id = u.id AND sh.status = 'read') AS books_read_count,
+			(SELECT count(*)::int FROM social s WHERE s.following_id = u.id) AS followers_count,
+			CASE
+				WHEN $1 <> '' THEN EXISTS(SELECT 1 FROM social s WHERE s.follower_id = $1::uuid AND s.following_id = u.id)
+				ELSE false
+			END AS is_following
+		FROM users u
+		WHERE COALESCE(u.privacy_settings->>'profile', 'public') = 'public'
+		  AND ($1 = '' OR u.id::text <> $1)
+		  AND (
+			$2 = ''
+			OR u.username ILIKE $3
+			OR COALESCE(u.display_name, '') ILIKE $3
+			OR COALESCE(u.location, '') ILIKE $3
+		  )
+		ORDER BY
+			CASE WHEN $2 <> '' AND lower(u.username) = lower($2) THEN 0 ELSE 1 END,
+			followers_count DESC,
+			u.created_at DESC
+		LIMIT $4
+	`, viewerID, clean, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []map[string]interface{}{}
+	for rows.Next() {
+		var id, username, displayName string
+		var bio, avatarURL, location *string
+		var booksRead, followers int
+		var isFollowing bool
+		if err := rows.Scan(&id, &username, &displayName, &bio, &avatarURL, &location, &booksRead, &followers, &isFollowing); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]interface{}{
+			"id":             id,
+			"username":       username,
+			"displayName":    displayName,
+			"bio":            bio,
+			"avatarUrl":      avatarURL,
+			"location":       location,
+			"booksReadCount": booksRead,
+			"followersCount": followers,
+			"isFollowing":    isFollowing,
+		})
 	}
 	return out, rows.Err()
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
+import { formatDatePtBr } from '../lib/date';
 import { VALIDATION_LIMITS } from '../lib/validation';
 import type {
   BookItem,
@@ -136,6 +137,22 @@ export function ProfileScreen({
                 <p className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
                   {profile.location}
                 </p>
+              )}
+              {!editingProfile && (
+                <div className="flex items-center gap-4 pt-2 text-[13px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
+                  <span>
+                    <strong className="font-semibold text-light-on-surface dark:text-dark-on-surface">
+                      {profile.followersCount}
+                    </strong>{' '}
+                    {profile.followersCount === 1 ? 'seguidor' : 'seguidores'}
+                  </span>
+                  <span>
+                    <strong className="font-semibold text-light-on-surface dark:text-dark-on-surface">
+                      {profile.followingCount}
+                    </strong>{' '}
+                    seguindo
+                  </span>
+                </div>
               )}
             </div>
             <span
@@ -394,7 +411,7 @@ export function ProfileScreen({
                     </p>
                     <p className="font-body text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                       {item.source === 'log'
-                        ? `Diário · ${new Date(item.updatedAt).toLocaleDateString('pt-BR')}`
+                        ? `Diário · ${formatDatePtBr(item.updatedAt, 'Recentemente')}`
                         : `p. ${item.currentPage} de ${item.totalPages}`}
                     </p>
                   </div>
@@ -411,7 +428,7 @@ export function ProfileScreen({
                       </p>
                     )}
                     <p className="font-mono text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                      {new Date(item.updatedAt).toLocaleDateString('pt-BR')}
+                      {formatDatePtBr(item.updatedAt, 'Recentemente')}
                     </p>
                   </div>
                 </div>

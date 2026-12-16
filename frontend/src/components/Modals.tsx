@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import type { Book, BookDetails, ReadingList } from '../services/api';
+import type { Book, BookDetails, ReaderSearchResult, ReadingList } from '../services/api';
 import { trackUsageEvent } from '../services/telemetry';
 import { clampNumber, VALIDATION_LIMITS } from '../lib/validation';
 import type { BookItem, BookStatus, NoteType, UserProfileView } from '../types/biblio';
@@ -1097,6 +1097,202 @@ export function GoalEditorModal({ profile, onClose, onSave }: GoalEditorModalPro
             className="min-h-[44px] px-5 py-2 rounded-lg bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[14px] font-semibold"
           >
             {saving ? 'Salvando...' : 'Atualizar meta'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Recommend Book Modal                                                       */
+/* -------------------------------------------------------------------------- */
+
+interface RecommendBookModalProps {
+  book: BookItem;
+  onClose: () => void;
+  onSearchReaders: (query: string) => Promise<ReaderSearchResult[]>;
+  onSend: (bookId: string, recipientIds: string[], message?: string) => Promise<void>;
+}
+
+export function RecommendBookModal({
+  book,
+  onClose,
+  onSearchReaders,
+  onSend,
+}: RecommendBookModalProps) {
+  const [query, setQuery] = useState('');
+  const [readers, setReaders] = useState<ReaderSearchResult[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [message, setMessage] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      try {
+        const list = await onSearchReaders(query.trim());
+        if (!cancelled) setReaders(list);
+      } catch {
+        if (!cancelled) setReaders([]);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [onSearchReaders, query]);
+
+  const toggleRecipient = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (selectedIds.size === 0) return;
+    setSending(true);
+    setError(null);
+    try {
+      await onSend(book.id, Array.from(selectedIds), message.trim() || undefined);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível enviar a indicação.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="recommend-modal-title"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl bg-light-surface dark:bg-dark-surface border border-light-outline-variant dark:border-dark-outline-variant p-5 flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <h2 id="recommend-modal-title" className="font-headline text-[22px] font-semibold">
+            Indicar livro
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar"
+            className="w-10 h-10 inline-flex items-center justify-center rounded-full hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+          >
+            <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+              close
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-3 p-3 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant">
+          <BookCover title={book.title} author={book.author} coverUrl={book.coverUrl} size="sm" />
+          <div className="min-w-0">
+            <p className="font-title text-[14px] font-semibold truncate">{book.title}</p>
+            <p className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
+              {book.author}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="rec-reader-search" className="text-[13px] font-medium">
+            Escolha os leitores
+          </label>
+          <input
+            id="rec-reader-search"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filtrar por @usuario ou nome..."
+            className="min-h-[42px] px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[14px]"
+          />
+          <div className="max-h-44 overflow-y-auto divide-y divide-light-outline-variant/50 dark:divide-dark-outline-variant/50 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low">
+            {loading ? (
+              <p className="p-3 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Carregando leitores...
+              </p>
+            ) : readers.length === 0 ? (
+              <p className="p-3 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                Nenhum leitor encontrado.
+              </p>
+            ) : (
+              readers.map((reader) => {
+                const checked = selectedIds.has(reader.id);
+                return (
+                  <label
+                    key={reader.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 cursor-pointer hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-semibold truncate">{reader.displayName}</p>
+                      <p className="font-mono text-[11px] text-light-primary dark:text-dark-primary truncate">
+                        @{reader.username}
+                        {reader.isFollowing ? ' · Seguindo' : ''}
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleRecipient(reader.id)}
+                      className="accent-light-primary dark:accent-dark-primary w-4 h-4 shrink-0"
+                    />
+                  </label>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label htmlFor="rec-message" className="text-[13px] font-medium">
+            Mensagem curta (opcional)
+          </label>
+          <textarea
+            id="rec-message"
+            rows={2}
+            maxLength={500}
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            placeholder="Ex: Lembrei da nossa conversa quando li esse capítulo..."
+            className="px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[13px]"
+          />
+        </div>
+
+        {error && (
+          <p role="alert" className="text-[13px] text-light-error dark:text-dark-error">
+            {error}
+          </p>
+        )}
+
+        <div className="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-h-[42px] px-4 py-2 rounded-lg border border-light-outline-variant dark:border-dark-outline-variant text-[13px] font-semibold"
+          >
+            Cancelar
+          </button>
+          <button
+            type="submit"
+            disabled={sending || selectedIds.size === 0}
+            className="min-h-[42px] px-4 py-2 rounded-lg bg-light-primary text-light-on-primary dark:bg-dark-primary dark:text-dark-on-primary text-[13px] font-semibold disabled:opacity-50"
+          >
+            {sending ? 'Enviando...' : `Indicar (${selectedIds.size})`}
           </button>
         </div>
       </form>

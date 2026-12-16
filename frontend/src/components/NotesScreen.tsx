@@ -1,7 +1,8 @@
 import { useMemo, useState, type FormEvent } from 'react';
+import { formatDatePtBr } from '../lib/date';
 import { trackUsageEvent } from '../services/telemetry';
 import { VALIDATION_LIMITS } from '../lib/validation';
-import type { BookItem, NoteType, ReadingNoteItem } from '../types/biblio';
+import type { BookItem, NoteType, NoteVisibility, ReadingNoteItem } from '../types/biblio';
 
 interface NotesScreenProps {
   userId: string | null;
@@ -14,10 +15,20 @@ interface NotesScreenProps {
     page: number;
     content: string;
     quote?: string;
+    visibility?: NoteVisibility;
+    imageFile?: File | null;
   }) => Promise<unknown>;
   onUpdateNote: (
     noteId: string,
-    updates: { type: NoteType; page: number; content: string; quote: string },
+    updates: {
+      type: NoteType;
+      page: number;
+      content: string;
+      quote: string;
+      visibility?: NoteVisibility;
+      imageFile?: File | null;
+      removeImage?: boolean;
+    },
   ) => Promise<void>;
   onDeleteNote: (noteId: string) => Promise<void>;
   onPublishNote: (noteId: string) => Promise<void>;
@@ -63,6 +74,10 @@ export function NotesScreen({
   const [formPage, setFormPage] = useState<string>('1');
   const [formQuote, setFormQuote] = useState<string>('');
   const [formContent, setFormContent] = useState<string>('');
+  const [formVisibility, setFormVisibility] = useState<NoteVisibility>('private');
+  const [formImageFile, setFormImageFile] = useState<File | null>(null);
+  const [formRemoveImage, setFormRemoveImage] = useState<boolean>(false);
+  const [copiedSlugId, setCopiedSlugId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -91,6 +106,9 @@ export function NotesScreen({
     setFormPage(String(defaultBook?.currentPage || 1));
     setFormQuote('');
     setFormContent('');
+    setFormVisibility('private');
+    setFormImageFile(null);
+    setFormRemoveImage(false);
     setComposerOpen(true);
     trackUsageEvent({
       event_name: 'click_comment',
@@ -113,6 +131,9 @@ export function NotesScreen({
     setFormPage(String(note.page || 0));
     setFormQuote(note.quote || '');
     setFormContent(note.content);
+    setFormVisibility(note.visibility || (note.isPublished ? 'public' : 'private'));
+    setFormImageFile(null);
+    setFormRemoveImage(false);
     setComposerOpen(true);
     trackUsageEvent({
       event_name: 'click_comment',
@@ -151,6 +172,9 @@ export function NotesScreen({
           page: pageNum,
           content: formContent.trim(),
           quote: trimmedQuote,
+          visibility: formVisibility,
+          imageFile: formImageFile,
+          removeImage: formRemoveImage,
         });
       } else {
         if (!formBookId) {
@@ -163,6 +187,8 @@ export function NotesScreen({
           page: pageNum,
           content: formContent.trim(),
           quote: trimmedQuote,
+          visibility: formVisibility,
+          imageFile: formImageFile,
         });
       }
       setComposerOpen(false);
@@ -309,12 +335,20 @@ export function NotesScreen({
                       {note.page > 0 ? ` · p. ${note.page}` : ''}
                     </p>
                   </div>
-                  {note.isPublished && (
+                  {note.visibility !== 'private' && (
                     <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-light-secondary-container text-light-on-secondary-container dark:bg-dark-secondary-container dark:text-dark-on-secondary-container shrink-0">
-                      Publicada
+                      {note.visibility === 'followers' ? 'Seguidores' : 'Pública'}
                     </span>
                   )}
                 </div>
+
+                {note.imageUrl && (
+                  <img
+                    src={note.imageUrl}
+                    alt={`Anexo da anotação em ${note.bookTitle}`}
+                    className="w-full max-h-56 object-cover rounded-lg border border-light-outline-variant/60 dark:border-dark-outline-variant/60"
+                  />
+                )}
 
                 {note.quote && (
                   <blockquote className="py-2 px-3 rounded-lg bg-light-surface-container dark:bg-dark-surface-container font-headline italic text-[16px] leading-[22px] text-light-on-surface dark:text-dark-on-surface">
@@ -329,9 +363,23 @@ export function NotesScreen({
 
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-light-outline-variant/60 dark:border-dark-outline-variant/60">
                 <time className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
-                  {new Date(note.createdAt).toLocaleDateString('pt-BR')}
+                  {formatDatePtBr(note.createdAt, 'Recentemente')}
                 </time>
                 <div className="flex items-center gap-1.5">
+                  {note.shareSlug && note.visibility !== 'private' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${window.location.origin}/?note=${encodeURIComponent(note.shareSlug!)}`;
+                        void navigator.clipboard?.writeText(url);
+                        setCopiedSlugId(note.id);
+                        window.setTimeout(() => setCopiedSlugId((cur) => (cur === note.id ? null : cur)), 2000);
+                      }}
+                      className="min-h-[36px] px-2.5 py-1 rounded-lg text-[12px] font-medium text-light-primary dark:text-dark-primary hover:bg-light-surface-container dark:hover:bg-dark-surface-container"
+                    >
+                      {copiedSlugId === note.id ? 'Copiado!' : 'Link'}
+                    </button>
+                  )}
                   {!note.isPublished && (
                     <button
                       type="button"
@@ -487,6 +535,53 @@ export function NotesScreen({
                 className="px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[14px]"
                 required
               />
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="note-visibility" className="text-[13px] font-medium">
+                Visibilidade
+              </label>
+              <select
+                id="note-visibility"
+                value={formVisibility}
+                onChange={(e) => setFormVisibility(e.target.value as NoteVisibility)}
+                className="min-h-[44px] px-3 py-2 rounded-lg bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant text-[14px]"
+              >
+                <option value="private">Privada (somente você)</option>
+                <option value="followers">Apenas seguidores</option>
+                <option value="public">Pública (visível no feed)</option>
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="note-image" className="text-[13px] font-medium">
+                Foto da página ou trecho (opcional, até 5 MB)
+              </label>
+              <input
+                id="note-image"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => {
+                  const file = e.target.files?.[0] ?? null;
+                  setFormImageFile(file);
+                  if (file) setFormRemoveImage(false);
+                }}
+                className="text-[13px] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-light-outline-variant dark:file:border-dark-outline-variant file:bg-light-surface-container-low dark:file:bg-dark-surface-container-low file:text-[12px] file:font-semibold"
+              />
+              {editingNote?.imageUrl && !formRemoveImage && !formImageFile && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
+                    Imagem anexada atualmente
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setFormRemoveImage(true)}
+                    className="text-[12px] font-medium text-light-error dark:text-dark-error hover:underline"
+                  >
+                    Remover imagem
+                  </button>
+                </div>
+              )}
             </div>
 
             {formError && (

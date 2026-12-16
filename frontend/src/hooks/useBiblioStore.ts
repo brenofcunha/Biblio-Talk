@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
   addBookToList,
+  addNoteComment,
   clearToken,
   createNote,
   createReadingList,
   createReadingLog,
   deleteNote,
+  deleteNoteImage,
+  followUser,
   getAllUserShelves,
   getBook,
   getCurrentUser,
@@ -16,28 +19,42 @@ import {
   getMyLists,
   getPopularBooks,
   getProfile,
+  getReceivedRecommendations,
   getReviewFeed,
   getUserAnnualChallenge,
+  getUserFollowers,
+  getUserFollowing,
   getUserLogs,
   getUserStats,
   hasToken,
   likeLog,
+  likeNote,
+  listNoteComments,
   listNotes,
   logout,
   publishNote,
   request,
   restoreSession,
   searchBooks,
+  searchReaders,
+  sendBookRecommendations,
+  unfollowUser,
   unlikeLog,
+  unlikeNote,
   updateAnnualChallenge,
   updateNote,
   updateReadingLog,
+  updateRecommendationStatus,
   updateShelf,
   updateUserProfile,
+  uploadNoteImage,
   type AnnualChallenge,
   type Book,
   type BookDetails,
   type FeedItem,
+  type NoteComment,
+  type ReaderSearchResult,
+  type ReceivedRecommendation,
   type ReadingList,
   type ReadingLog,
   type ReadingNote as ApiReadingNote,
@@ -47,6 +64,7 @@ import {
   type User,
 } from '../services/api';
 import { trackUsageEvent } from '../services/telemetry';
+import { safeTimestamp } from '../lib/date';
 import { clampNumber, sanitizeString, VALIDATION_LIMITS } from '../lib/validation';
 import {
   shelfStatusToUi,
@@ -59,6 +77,7 @@ import {
   type BookStatus,
   type FeedMode,
   type NoteType,
+  type NoteVisibility,
   type ReadingNoteItem,
   type SessionSummaryItem,
   type UserProfileView,
@@ -206,6 +225,7 @@ export function useBiblioStore(authActionToken: string) {
   const [stats, setStats] = useState<Record<string, unknown>>({});
   const [challenge, setChallenge] = useState<AnnualChallenge | null>(null);
   const [goals, setGoals] = useState<ApiReadingGoal[]>([]);
+  const [receivedRecommendations, setReceivedRecommendations] = useState<ReceivedRecommendation[]>([]);
   const [bookMap, setBookMap] = useState<Record<string, BookDetails>>({});
   const bookMapRef = useRef<Record<string, BookDetails>>({});
 
@@ -502,12 +522,15 @@ export function useBiblioStore(authActionToken: string) {
           (cached && asArray(cached.authors).join(', ')) ||
           fromLog?.author ||
           'Diário pessoal',
-        type: extractNoteType(n),
-        page: firstQuote?.page ?? 0,
+        type: n.noteType || extractNoteType(n),
+        page: n.pageNumber ?? firstQuote?.page ?? 0,
         content: n.content,
         quote: firstQuote?.quoteText || '',
         quoteId: firstQuote?.id,
-        isPublished: Boolean(n.isPublished),
+        imageUrl: n.imageUrl ?? null,
+        visibility: n.visibility ?? (n.isPublished ? 'public' : 'private'),
+        shareSlug: n.shareSlug ?? null,
+        isPublished: Boolean(n.isPublished) || (n.visibility !== undefined && n.visibility !== 'private'),
         createdAt: n.createdAt,
         updatedAt: n.updatedAt,
       };
@@ -548,6 +571,8 @@ export function useBiblioStore(authActionToken: string) {
           ? pagesReadFromStats
           : books.reduce((sum, b) => sum + b.currentPage, 0),
       currentStreakDays: Number(stats.currentStreakDays ?? 0),
+      followersCount: Number(activeUser?.followersCount ?? 0),
+      followingCount: Number(activeUser?.followingCount ?? 0),
       theme,
     };
   }, [books, challenge, currentYear, dailyPagesFallback, goals, profileDetail, stats, theme, user]);
@@ -584,7 +609,7 @@ export function useBiblioStore(authActionToken: string) {
     }));
 
     return [...sessionItems, ...logItems].sort(
-      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime(),
+      (a, b) => safeTimestamp(b.updatedAt) - safeTimestamp(a.updatedAt),
     );
   }, [apiSessions, bookMap, logs]);
 
@@ -1022,15 +1047,24 @@ export function useBiblioStore(authActionToken: string) {
       page: number;
       content: string;
       quote?: string;
+      visibility?: NoteVisibility;
+      imageFile?: File | null;
     }) => {
       if (!user) return;
       setApiError(null);
-      const session = apiSessions.find((s) => s.bookId === input.bookId);
-      const created = await createNote({
+      const session = !input.bookId ? apiSessions[0] : undefined;
+      let created = await createNote({
         bookId: input.bookId || undefined,
-        readingSessionId: session?.id,
+        readingSessionId: input.bookId ? undefined : session?.id,
+        noteType: input.type,
+        pageNumber: input.page > 0 ? input.page : undefined,
+        visibility: input.visibility ?? 'private',
         content: sanitizeString(input.content, VALIDATION_LIMITS.NOTE_CONTENT_MAX),
       });
+
+      if (input.imageFile) {
+        created = await uploadNoteImage(created.id, input.imageFile).catch(() => created);
+      }
 
       let quoteObj: ReadingNoteQuote | null = null;
       const trimmedQuote = sanitizeString(input.quote || '', VALIDATION_LIMITS.NOTE_QUOTE_MAX);
@@ -1071,7 +1105,9 @@ export function useBiblioStore(authActionToken: string) {
           book_id: input.bookId,
           note_type: input.type,
           page: input.page,
+          visibility: input.visibility ?? 'private',
           has_quote: Boolean(trimmedQuote),
+          has_image: Boolean(created.imageUrl),
         },
       });
       return enriched;
@@ -1082,14 +1118,30 @@ export function useBiblioStore(authActionToken: string) {
   const updateNoteItem = useCallback(
     async (
       noteId: string,
-      updates: { type: NoteType; page: number; content: string; quote: string },
+      updates: {
+        type: NoteType;
+        page: number;
+        content: string;
+        quote: string;
+        visibility?: NoteVisibility;
+        imageFile?: File | null;
+        removeImage?: boolean;
+      },
     ) => {
       if (!user) return;
       setApiError(null);
-      const updated = await updateNote(
-        noteId,
-        sanitizeString(updates.content, VALIDATION_LIMITS.NOTE_CONTENT_MAX),
-      );
+      let updated = await updateNote(noteId, {
+        content: sanitizeString(updates.content, VALIDATION_LIMITS.NOTE_CONTENT_MAX),
+        noteType: updates.type,
+        pageNumber: updates.page > 0 ? updates.page : 0,
+        visibility: updates.visibility,
+      });
+
+      if (updates.removeImage) {
+        updated = await deleteNoteImage(noteId).catch(() => updated);
+      } else if (updates.imageFile) {
+        updated = await uploadNoteImage(noteId, updates.imageFile).catch(() => updated);
+      }
 
       const existing = rawNotes.find((n) => n.id === noteId);
       const existingQuote = asArray(existing?.quotes)[0];
@@ -1469,20 +1521,26 @@ export function useBiblioStore(authActionToken: string) {
   );
 
   const toggleLikeFeedItem = useCallback(
-    async (logId: string) => {
+    async (itemId: string) => {
       if (!user) return;
-      const alreadyLiked = likedLogIds.has(logId);
+      const target = feedItems.find((f) => f.id === itemId);
+      const isNote = target?.source === 'note';
+      const alreadyLiked = likedLogIds.has(itemId);
       try {
         if (alreadyLiked) {
-          await unlikeLog(logId);
+          if (isNote) {
+            await unlikeNote(itemId);
+          } else {
+            await unlikeLog(itemId);
+          }
           setLikedLogIds((prev) => {
             const next = new Set(prev);
-            next.delete(logId);
+            next.delete(itemId);
             return next;
           });
           setFeedItems((prev) =>
             prev.map((item) =>
-              item.id === logId
+              item.id === itemId
                 ? { ...item, likesCount: Math.max(0, item.likesCount - 1) }
                 : item,
             ),
@@ -1491,21 +1549,25 @@ export function useBiblioStore(authActionToken: string) {
             event_name: 'log_unliked',
             screen: 'inicio',
             user_id: user.id,
-            metadata: { log_id: logId },
+            metadata: { log_id: itemId, source: target?.source ?? 'log' },
           });
         } else {
-          await likeLog(logId);
-          setLikedLogIds((prev) => new Set(prev).add(logId));
+          if (isNote) {
+            await likeNote(itemId);
+          } else {
+            await likeLog(itemId);
+          }
+          setLikedLogIds((prev) => new Set(prev).add(itemId));
           setFeedItems((prev) =>
             prev.map((item) =>
-              item.id === logId ? { ...item, likesCount: item.likesCount + 1 } : item,
+              item.id === itemId ? { ...item, likesCount: item.likesCount + 1 } : item,
             ),
           );
           trackUsageEvent({
             event_name: 'log_liked',
             screen: 'inicio',
             user_id: user.id,
-            metadata: { log_id: logId },
+            metadata: { log_id: itemId, source: target?.source ?? 'log' },
           });
         }
       } catch (err) {
@@ -1514,7 +1576,43 @@ export function useBiblioStore(authActionToken: string) {
         );
       }
     },
-    [likedLogIds, user],
+    [feedItems, likedLogIds, user],
+  );
+
+  const loadNoteComments = useCallback(async (noteId: string): Promise<NoteComment[]> => {
+    return asArray(await listNoteComments(noteId));
+  }, []);
+
+  const createNoteComment = useCallback(
+    async (noteId: string, content: string, hasSpoiler = false): Promise<NoteComment | null> => {
+      if (!user || !content.trim()) return null;
+      const created = await addNoteComment(noteId, content.trim(), hasSpoiler);
+      setFeedItems((prev) =>
+        prev.map((item) =>
+          item.id === noteId
+            ? { ...item, commentsCount: Number(item.commentsCount ?? 0) + 1 }
+            : item,
+        ),
+      );
+      return created;
+    },
+    [user],
+  );
+
+  const saveQuoteFromFeed = useCallback(
+    async (item: FeedItem) => {
+      if (!user || !item.bookId || !item.reviewText) return;
+      await addNoteItem({
+        bookId: item.bookId,
+        type: item.noteType || 'quote',
+        page: item.pageNumber ?? 0,
+        content: item.reviewText,
+        quote: item.noteType === 'quote' ? item.reviewText : undefined,
+        visibility: 'private',
+      });
+      setActionNotice('Citação salva no seu caderno de notas.');
+    },
+    [addNoteItem, user],
   );
 
   const createList = useCallback(
@@ -1547,6 +1645,93 @@ export function useBiblioStore(authActionToken: string) {
       });
     },
     [user],
+  );
+
+  const searchReadersCatalog = useCallback(
+    async (queryText: string): Promise<ReaderSearchResult[]> => {
+      return asArray(await searchReaders(queryText, 25));
+    },
+    [],
+  );
+
+  const toggleFollowReader = useCallback(
+    async (targetUserId: string, currentlyFollowing: boolean): Promise<boolean> => {
+      if (!user) return currentlyFollowing;
+      const result = currentlyFollowing
+        ? await unfollowUser(targetUserId)
+        : await followUser(targetUserId);
+      const nextFollowing = Boolean(result?.following);
+      setProfileDetail((prev) => {
+        if (!prev) return prev;
+        const delta = nextFollowing === currentlyFollowing ? 0 : nextFollowing ? 1 : -1;
+        return {
+          ...prev,
+          followingCount: Math.max(0, Number(prev.followingCount ?? 0) + delta),
+        };
+      });
+      if (feedMode === 'following') {
+        void getFeed().then((page) => {
+          setFeedItems(asArray(page.items));
+          setFeedCursor(page.nextCursor);
+        }).catch(() => undefined);
+      }
+      return nextFollowing;
+    },
+    [feedMode, user],
+  );
+
+  const loadSocialConnections = useCallback(
+    async (kind: 'followers' | 'following') => {
+      if (!user) return [];
+      return asArray(
+        kind === 'followers' ? await getUserFollowers(user.id) : await getUserFollowing(user.id),
+      );
+    },
+    [user],
+  );
+
+  // Fetch pending recommendations whenever user logs in
+  useEffect(() => {
+    if (!user) {
+      setReceivedRecommendations([]);
+      return;
+    }
+    let active = true;
+    void getReceivedRecommendations('pending', 20)
+      .then((items) => {
+        if (active) setReceivedRecommendations(asArray(items));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const sendBookRecommendation = useCallback(
+    async (bookId: string, recipientIds: string[], message?: string) => {
+      if (!user || recipientIds.length === 0) return;
+      await sendBookRecommendations({ bookId, recipientIds, message });
+      setActionNotice(
+        recipientIds.length === 1
+          ? 'Livro indicado com sucesso!'
+          : `Livro indicado para ${recipientIds.length} leitores!`,
+      );
+    },
+    [user],
+  );
+
+  const respondBookRecommendation = useCallback(
+    async (recId: string, status: 'accepted' | 'dismissed', addToShelf = true) => {
+      if (!user) return;
+      await updateRecommendationStatus(recId, status, addToShelf);
+      setReceivedRecommendations((prev) => prev.filter((r) => r.id !== recId));
+      if (status === 'accepted' && addToShelf) {
+        const refreshed = asArray(await getAllUserShelves(user.username).catch(() => shelves));
+        setShelves(refreshed);
+        setActionNotice('Indicação aceita e livro adicionado à estante "Quero ler".');
+      }
+    },
+    [shelves, user],
   );
 
   const popularBookItems: BookItem[] = useMemo(() => {
@@ -1603,5 +1788,14 @@ export function useBiblioStore(authActionToken: string) {
     toggleLikeFeedItem,
     createList,
     addBookToUserList,
+    searchReaders: searchReadersCatalog,
+    toggleFollowReader,
+    loadSocialConnections,
+    loadNoteComments,
+    createNoteComment,
+    saveQuoteFromFeed,
+    receivedRecommendations,
+    sendBookRecommendation,
+    respondBookRecommendation,
   };
 }

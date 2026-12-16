@@ -14,7 +14,9 @@ import (
 func scanPrivateNote(row rowScanner) (*models.PrivateNote, error) {
 	note := &models.PrivateNote{}
 	err := row.Scan(
-		&note.ID, &note.UserID, &note.BookID, &note.ReadingSessionID, &note.Content,
+		&note.ID, &note.UserID, &note.BookID, &note.ReadingSessionID,
+		&note.NoteType, &note.PageNumber, &note.ImageURL, &note.ImageStoragePath,
+		&note.Visibility, &note.ShareSlug, &note.Content,
 		&note.IsPublished, &note.PublishedAt, &note.CreatedAt, &note.UpdatedAt,
 	)
 	if err != nil {
@@ -23,7 +25,7 @@ func scanPrivateNote(row rowScanner) (*models.PrivateNote, error) {
 	return note, nil
 }
 
-const privateNoteColumns = `id,user_id,book_id,reading_session_id,content,is_published,published_at,created_at,updated_at`
+const privateNoteColumns = `id,user_id,book_id,reading_session_id,note_type,page_number,image_url,image_storage_path,visibility,share_slug,content,is_published,published_at,created_at,updated_at`
 
 func (r *DiaryRepository) CreatePrivateNote(ctx context.Context, userID string, note models.PrivateNote) (*models.PrivateNote, error) {
 	if note.ReadingSessionID != nil {
@@ -35,32 +37,93 @@ func (r *DiaryRepository) CreatePrivateNote(ctx context.Context, userID string, 
 			return nil, pgx.ErrNoRows
 		}
 	}
+	noteType := note.NoteType
+	if noteType == "" {
+		noteType = "reflection"
+	}
+	visibility := note.Visibility
+	if visibility == "" {
+		visibility = "private"
+	}
+	isPublished := visibility != "private"
+	var publishedAt *string
+	if isPublished {
+		now := "now"
+		publishedAt = &now
+	}
+	var slug *string
+	if isPublished {
+		s := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		slug = &s
+	}
+	_ = publishedAt
 	return scanPrivateNote(r.DB.QueryRow(ctx, `
-		INSERT INTO private_notes (user_id,book_id,reading_session_id,content)
-		VALUES ($1,$2,$3,$4)
+		INSERT INTO private_notes (user_id,book_id,reading_session_id,note_type,page_number,visibility,share_slug,is_published,published_at,content)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 THEN now() ELSE NULL END,$9)
 		RETURNING `+privateNoteColumns,
-		userID, note.BookID, note.ReadingSessionID, strings.TrimSpace(note.Content),
+		userID, note.BookID, note.ReadingSessionID, noteType, note.PageNumber, visibility, slug, isPublished, strings.TrimSpace(note.Content),
 	))
 }
 
 func (r *DiaryRepository) GetPrivateNote(ctx context.Context, userID, id string) (*models.PrivateNote, error) {
 	note, err := scanPrivateNote(r.DB.QueryRow(ctx, `
 		SELECT `+privateNoteColumns+`
-		FROM private_notes
-		WHERE id=$1 AND (user_id=$2 OR is_published=true)
+		FROM private_notes n
+		WHERE n.id=$1 AND (
+			n.user_id::text=$2
+			OR n.visibility='public'
+			OR n.is_published=true AND n.visibility='public'
+			OR (
+				n.visibility='followers' AND $2 <> '' AND EXISTS (
+					SELECT 1 FROM social s WHERE s.follower_id=$2::uuid AND s.following_id=n.user_id
+				)
+			)
+		)
 	`, id, userID))
 	if err != nil {
 		return nil, err
 	}
+	return r.hydrateNoteDetails(ctx, note, userID)
+}
+
+func (r *DiaryRepository) GetPrivateNoteBySlug(ctx context.Context, viewerID, slug string) (*models.PrivateNote, error) {
+	note, err := scanPrivateNote(r.DB.QueryRow(ctx, `
+		SELECT `+privateNoteColumns+`
+		FROM private_notes n
+		WHERE n.share_slug=$1 AND (
+			n.user_id::text=$2
+			OR n.visibility='public'
+			OR (
+				n.visibility='followers' AND $2 <> '' AND EXISTS (
+					SELECT 1 FROM social s WHERE s.follower_id=$2::uuid AND s.following_id=n.user_id
+				)
+			)
+		)
+	`, slug, viewerID))
+	if err != nil {
+		return nil, err
+	}
+	return r.hydrateNoteDetails(ctx, note, viewerID)
+}
+
+func (r *DiaryRepository) hydrateNoteDetails(ctx context.Context, note *models.PrivateNote, viewerID string) (*models.PrivateNote, error) {
 	if err := r.DB.QueryRow(ctx, `SELECT username FROM users WHERE id=$1`, note.UserID).Scan(&note.Username); err != nil {
 		return nil, err
 	}
-	if note.UserID == userID {
-		note.Tags, err = r.listPrivateNoteTags(ctx, id)
+	_ = r.DB.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*)::int FROM note_likes WHERE note_id=$1),
+			(SELECT count(*)::int FROM note_comments WHERE note_id=$1),
+			CASE WHEN $2 <> '' THEN EXISTS(SELECT 1 FROM note_likes WHERE note_id=$1 AND user_id=$2::uuid) ELSE false END
+	`, note.ID, viewerID).Scan(&note.LikesCount, &note.CommentsCount, &note.LikedByMe)
+
+	var err error
+	if note.UserID == viewerID {
+		note.Tags, err = r.listPrivateNoteTags(ctx, note.ID)
 		if err != nil {
 			return nil, err
 		}
-		note.Quotes, err = r.listPrivateNoteQuotes(ctx, id)
+		note.Quotes, err = r.listPrivateNoteQuotes(ctx, note.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -127,12 +190,33 @@ func (r *DiaryRepository) ListPrivateNotes(ctx context.Context, userID, query st
 	return notes, rows.Err()
 }
 
-func (r *DiaryRepository) UpdatePrivateNote(ctx context.Context, userID, id, content string) (*models.PrivateNote, error) {
+func (r *DiaryRepository) UpdatePrivateNote(ctx context.Context, userID, id, content string, noteType *string, pageNumber *int, visibility *string) (*models.PrivateNote, error) {
+	var slug *string
+	if visibility != nil && *visibility != "private" {
+		s := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		slug = &s
+	}
 	return scanPrivateNote(r.DB.QueryRow(ctx, `
-		UPDATE private_notes SET content=$3,updated_at=now()
+		UPDATE private_notes
+		SET content=$3,
+			note_type=COALESCE($4, note_type),
+			page_number=COALESCE($5, page_number),
+			visibility=COALESCE($6, visibility),
+			is_published=CASE WHEN $6 IS NULL THEN is_published ELSE ($6 <> 'private') END,
+			published_at=CASE
+				WHEN $6 IS NULL THEN published_at
+				WHEN $6 <> 'private' THEN COALESCE(published_at, now())
+				ELSE NULL
+			END,
+			share_slug=CASE
+				WHEN $6 IS NULL THEN share_slug
+				WHEN $6 <> 'private' THEN COALESCE(share_slug, $7)
+				ELSE share_slug
+			END,
+			updated_at=now()
 		WHERE id=$1 AND user_id=$2
 		RETURNING `+privateNoteColumns,
-		id, userID, strings.TrimSpace(content),
+		id, userID, strings.TrimSpace(content), noteType, pageNumber, visibility, slug,
 	))
 }
 
@@ -148,13 +232,130 @@ func (r *DiaryRepository) DeletePrivateNote(ctx context.Context, userID, id stri
 }
 
 func (r *DiaryRepository) PublishPrivateNote(ctx context.Context, userID, id string) (*models.PrivateNote, error) {
+	slug := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	return scanPrivateNote(r.DB.QueryRow(ctx, `
 		UPDATE private_notes
-		SET is_published=true,published_at=now(),updated_at=now()
+		SET is_published=true,
+			visibility=CASE WHEN visibility='private' THEN 'public' ELSE visibility END,
+			share_slug=COALESCE(share_slug, $3),
+			published_at=COALESCE(published_at, now()),
+			updated_at=now()
+		WHERE id=$1 AND user_id=$2
+		RETURNING `+privateNoteColumns,
+		id, userID, slug,
+	))
+}
+
+func (r *DiaryRepository) UpdatePrivateNoteImage(ctx context.Context, userID, id, imageURL, storagePath string) (*models.PrivateNote, error) {
+	return scanPrivateNote(r.DB.QueryRow(ctx, `
+		UPDATE private_notes
+		SET image_url=$3, image_storage_path=$4, updated_at=now()
+		WHERE id=$1 AND user_id=$2
+		RETURNING `+privateNoteColumns,
+		id, userID, imageURL, storagePath,
+	))
+}
+
+func (r *DiaryRepository) ClearPrivateNoteImage(ctx context.Context, userID, id string) (string, *models.PrivateNote, error) {
+	var oldPath *string
+	if err := r.DB.QueryRow(ctx, `SELECT image_storage_path FROM private_notes WHERE id=$1 AND user_id=$2`, id, userID).Scan(&oldPath); err != nil {
+		return "", nil, err
+	}
+	note, err := scanPrivateNote(r.DB.QueryRow(ctx, `
+		UPDATE private_notes
+		SET image_url=NULL, image_storage_path=NULL, updated_at=now()
 		WHERE id=$1 AND user_id=$2
 		RETURNING `+privateNoteColumns,
 		id, userID,
 	))
+	if err != nil {
+		return "", nil, err
+	}
+	path := ""
+	if oldPath != nil {
+		path = *oldPath
+	}
+	return path, note, nil
+}
+
+func (r *DiaryRepository) LikeNote(ctx context.Context, userID, noteID string) (int, error) {
+	if _, err := r.GetPrivateNote(ctx, userID, noteID); err != nil {
+		return 0, err
+	}
+	if _, err := r.DB.Exec(ctx, `INSERT INTO note_likes (note_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, noteID, userID); err != nil {
+		return 0, err
+	}
+	var count int
+	err := r.DB.QueryRow(ctx, `SELECT count(*)::int FROM note_likes WHERE note_id=$1`, noteID).Scan(&count)
+	return count, err
+}
+
+func (r *DiaryRepository) UnlikeNote(ctx context.Context, userID, noteID string) (int, error) {
+	if _, err := r.DB.Exec(ctx, `DELETE FROM note_likes WHERE note_id=$1 AND user_id=$2`, noteID, userID); err != nil {
+		return 0, err
+	}
+	var count int
+	err := r.DB.QueryRow(ctx, `SELECT count(*)::int FROM note_likes WHERE note_id=$1`, noteID).Scan(&count)
+	return count, err
+}
+
+func (r *DiaryRepository) AddNoteComment(ctx context.Context, userID, noteID, content string, hasSpoiler bool) (*models.NoteComment, error) {
+	if _, err := r.GetPrivateNote(ctx, userID, noteID); err != nil {
+		return nil, err
+	}
+	c := &models.NoteComment{}
+	err := r.DB.QueryRow(ctx, `
+		INSERT INTO note_comments (note_id, user_id, content, has_spoiler)
+		VALUES ($1,$2,$3,$4)
+		RETURNING id, note_id, user_id, content, has_spoiler, created_at
+	`, noteID, userID, strings.TrimSpace(content), hasSpoiler).
+		Scan(&c.ID, &c.NoteID, &c.UserID, &c.Content, &c.HasSpoiler, &c.CreatedAt)
+	if err != nil {
+		return nil, err
+	}
+	_ = r.DB.QueryRow(ctx, `SELECT username FROM users WHERE id=$1`, userID).Scan(&c.Username)
+	return c, nil
+}
+
+func (r *DiaryRepository) ListNoteComments(ctx context.Context, viewerID, noteID string) ([]models.NoteComment, error) {
+	if _, err := r.GetPrivateNote(ctx, viewerID, noteID); err != nil {
+		return nil, err
+	}
+	rows, err := r.DB.Query(ctx, `
+		SELECT c.id, c.note_id, c.user_id, u.username, c.content, c.has_spoiler, c.created_at
+		FROM note_comments c
+		JOIN users u ON u.id = c.user_id
+		WHERE c.note_id=$1
+		ORDER BY c.created_at ASC
+	`, noteID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.NoteComment{}
+	for rows.Next() {
+		var c models.NoteComment
+		if err := rows.Scan(&c.ID, &c.NoteID, &c.UserID, &c.Username, &c.Content, &c.HasSpoiler, &c.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (r *DiaryRepository) DeleteNoteComment(ctx context.Context, userID, noteID, commentID string) error {
+	tag, err := r.DB.Exec(ctx, `
+		DELETE FROM note_comments c
+		WHERE c.id=$1 AND c.note_id=$2
+		  AND (c.user_id=$3 OR EXISTS(SELECT 1 FROM private_notes n WHERE n.id=c.note_id AND n.user_id=$3))
+	`, commentID, noteID, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (r *DiaryRepository) CreatePrivateNoteTag(ctx context.Context, userID, noteID, tag string) (*models.PrivateNoteTag, error) {

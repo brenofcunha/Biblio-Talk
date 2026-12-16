@@ -1,0 +1,23 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    # Runs every 3 days at 09:00 UTC to prevent Supabase free-tier auto-pause
+    - cron: '0 9 */3 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-healthz:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Biblio-Talk API /healthz
+        env:
+          API_HEALTHZ_URL: ${{ secrets.API_HEALTHZ_URL }}
+        run: |
+          if [ -z "$API_HEALTHZ_URL" ]; then
+            echo "API_HEALTHZ_URL secret is not configured; skipping."
+            exit 0
+          fi
+          curl --fail --silent --show-error --max-time 20 "$API_HEALTHZ_URL"
+          echo ""
+          echo "Keep-alive ping succeeded."
