@@ -15,12 +15,14 @@ func NewFeedRepository(db *pgxpool.Pool) *FeedRepository { return &FeedRepositor
 
 func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, limit int, cursor string) ([]map[string]interface{}, string, error) {
 	base := `
-	SELECT id, created_at, username, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, image_url, share_slug
+	SELECT id, created_at, username, avatar_url, accent_color, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, image_url, share_slug
 	FROM (
 		SELECT
 			l.id,
 			l.created_at,
 			u.username,
+			u.avatar_url,
+			COALESCE(u.accent_color, '#163A28') AS accent_color,
 			b.id AS book_id,
 			b.title,
 			b.authors,
@@ -47,6 +49,8 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 			n.id,
 			COALESCE(n.published_at, n.created_at) AS created_at,
 			u.username,
+			u.avatar_url,
+			COALESCE(u.accent_color, '#163A28') AS accent_color,
 			b.id AS book_id,
 			b.title,
 			b.authors,
@@ -89,15 +93,15 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 	items := []map[string]interface{}{}
 	var next string
 	for rows.Next() {
-		var id, username, bookID, title, source string
+		var id, username, accentColor, bookID, title, source string
 		var createdAt time.Time
 		var authors []string
-		var cover, review, noteType, imageURL, shareSlug *string
+		var avatarURL, cover, review, noteType, imageURL, shareSlug *string
 		var rating *float64
 		var pageNumber *int
 		var spoilers bool
 		var likes, comments int
-		if err := rows.Scan(&id, &createdAt, &username, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &imageURL, &shareSlug); err != nil {
+		if err := rows.Scan(&id, &createdAt, &username, &avatarURL, &accentColor, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &imageURL, &shareSlug); err != nil {
 			return nil, "", err
 		}
 		item := map[string]interface{}{
@@ -105,7 +109,7 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 			"bookId":           bookID,
 			"createdAt":        createdAt,
 			"source":           source,
-			"user":             map[string]interface{}{"username": username},
+			"user":             map[string]interface{}{"username": username, "avatarUrl": avatarURL, "accentColor": accentColor},
 			"book":             map[string]interface{}{"title": title, "authors": authors, "coverUrl": cover},
 			"rating":           rating,
 			"reviewText":       review,
@@ -137,12 +141,14 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 
 func (r *FeedRepository) ListGlobalFeed(ctx context.Context, limit int) ([]map[string]interface{}, error) {
 	rows, err := r.DB.Query(ctx, `
-		SELECT id, created_at, username, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, image_url, share_slug
+		SELECT id, created_at, username, avatar_url, accent_color, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, image_url, share_slug
 		FROM (
 			SELECT
 				l.id,
 				l.created_at,
 				u.username,
+				u.avatar_url,
+				COALESCE(u.accent_color, '#163A28') AS accent_color,
 				b.id AS book_id,
 				b.title,
 				b.authors,
@@ -168,6 +174,8 @@ func (r *FeedRepository) ListGlobalFeed(ctx context.Context, limit int) ([]map[s
 				n.id,
 				COALESCE(n.published_at, n.created_at) AS created_at,
 				u.username,
+				u.avatar_url,
+				COALESCE(u.accent_color, '#163A28') AS accent_color,
 				b.id AS book_id,
 				b.title,
 				b.authors,
@@ -197,15 +205,15 @@ func (r *FeedRepository) ListGlobalFeed(ctx context.Context, limit int) ([]map[s
 	defer rows.Close()
 	items := []map[string]interface{}{}
 	for rows.Next() {
-		var id, username, bookID, title, source string
+		var id, username, accentColor, bookID, title, source string
 		var createdAt time.Time
 		var authors []string
-		var cover, review, noteType, imageURL, shareSlug *string
+		var avatarURL, cover, review, noteType, imageURL, shareSlug *string
 		var rating *float64
 		var pageNumber *int
 		var spoilers bool
 		var likes, comments int
-		if err := rows.Scan(&id, &createdAt, &username, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &imageURL, &shareSlug); err != nil {
+		if err := rows.Scan(&id, &createdAt, &username, &avatarURL, &accentColor, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &imageURL, &shareSlug); err != nil {
 			return nil, err
 		}
 		item := map[string]interface{}{
@@ -213,7 +221,7 @@ func (r *FeedRepository) ListGlobalFeed(ctx context.Context, limit int) ([]map[s
 			"bookId":           bookID,
 			"createdAt":        createdAt,
 			"source":           source,
-			"user":             map[string]interface{}{"username": username},
+			"user":             map[string]interface{}{"username": username, "avatarUrl": avatarURL, "accentColor": accentColor},
 			"book":             map[string]interface{}{"title": title, "authors": authors, "coverUrl": cover},
 			"rating":           rating,
 			"reviewText":       review,

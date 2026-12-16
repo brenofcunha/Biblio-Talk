@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AuthScreen } from './components/AuthScreen';
+import { BugReportModal } from './components/BugReportModal';
 import { HomeScreen } from './components/HomeScreen';
 import { LibraryScreen } from './components/LibraryScreen';
 import {
@@ -11,6 +12,7 @@ import {
 } from './components/Modals';
 import { NotesScreen } from './components/NotesScreen';
 import { ProfileScreen } from './components/ProfileScreen';
+import { PublicProfileScreen } from './components/PublicProfileScreen';
 import { SearchScreen } from './components/SearchScreen';
 import { mapApiBookToBookItem, useBiblioStore } from './hooks/useBiblioStore';
 import type { FeedItem } from './services/api';
@@ -33,6 +35,16 @@ const SCREEN_TITLES: Record<NavTab, string> = {
   perfil: 'Perfil',
 };
 
+function extractUsernameFromPath(pathname: string): string | null {
+  const match = pathname.match(/^\/u\/([^/]+)\/?$/i);
+  if (!match) return null;
+  try {
+    return decodeURIComponent(match[1]).replace(/^@/, '').trim() || null;
+  } catch {
+    return match[1].replace(/^@/, '').trim() || null;
+  }
+}
+
 export default function App() {
   const searchParams = new URLSearchParams(window.location.search);
   const verificationToken = searchParams.get('verifyToken') ?? '';
@@ -45,13 +57,59 @@ export default function App() {
   const authActionToken = verificationToken || resetToken;
 
   const store = useBiblioStore(authActionToken);
-  const [activeTab, setActiveTab] = useState<NavTab>('inicio');
+  const [activeTab, setActiveTab] = useState<NavTab>(() =>
+    window.location.pathname.toLowerCase() === '/perfil' ? 'perfil' : 'inicio',
+  );
+  const [viewingUsername, setViewingUsername] = useState<string | null>(() =>
+    extractUsernameFromPath(window.location.pathname),
+  );
   const [searchScope, setSearchScope] = useState<SearchScope>('books');
   const [sessionBook, setSessionBook] = useState<BookItem | null>(null);
   const [detailBook, setDetailBook] = useState<BookItem | null>(null);
   const [logModalOpen, setLogModalOpen] = useState(false);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [recommendBook, setRecommendBook] = useState<BookItem | null>(null);
+  const [bugModalOpen, setBugModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const nextUser = extractUsernameFromPath(window.location.pathname);
+      setViewingUsername(nextUser);
+      if (!nextUser && window.location.pathname.toLowerCase() === '/perfil') {
+        setActiveTab('perfil');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTab = (tab: NavTab) => {
+    setViewingUsername(null);
+    setActiveTab(tab);
+    const nextPath = tab === 'perfil' ? '/perfil' : '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath);
+    }
+  };
+
+  const openPublicProfile = (username: string) => {
+    const clean = username.replace(/^@/, '').trim();
+    if (!clean) return;
+    setViewingUsername(clean);
+    const targetPath = `/u/${encodeURIComponent(clean)}`;
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState(null, '', targetPath);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closePublicProfile = () => {
+    setViewingUsername(null);
+    const nextPath = activeTab === 'perfil' ? '/perfil' : '/';
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState(null, '', nextPath);
+    }
+  };
 
   const lastTrackedTabRef = useRef<string | null>(null);
 
@@ -163,7 +221,7 @@ export default function App() {
               href="#inicio"
               onClick={(e) => {
                 e.preventDefault();
-                setActiveTab('inicio');
+                navigateTab('inicio');
               }}
               className="font-headline text-[26px] font-bold tracking-tight text-light-on-surface dark:text-dark-on-surface whitespace-nowrap shrink-0 px-2"
             >
@@ -172,12 +230,12 @@ export default function App() {
 
             <nav aria-label="Navegação desktop" className="flex flex-col gap-1.5">
               {NAV_ITEMS.map((item) => {
-                const active = activeTab === item.id;
+                const active = !viewingUsername && activeTab === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => navigateTab(item.id)}
                     aria-current={active ? 'page' : undefined}
                     className={`min-h-[44px] w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[14px] font-medium whitespace-nowrap transition-colors duration-150 ${
                       active
@@ -199,44 +257,70 @@ export default function App() {
             </nav>
           </div>
 
-          <button
-            type="button"
-            onClick={store.toggleTheme}
-            className="min-h-[44px] w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
-          >
-            <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
-              {store.theme === 'dark' ? 'light_mode' : 'dark_mode'}
-            </span>
-            <span className="whitespace-nowrap">
-              {store.theme === 'dark' ? 'Tema claro' : 'Tema escuro'}
-            </span>
-          </button>
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              onClick={() => setBugModalOpen(true)}
+              className="min-h-[42px] w-full flex items-center gap-3 px-3 py-2 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-[13px] font-medium text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                bug_report
+              </span>
+              <span className="whitespace-nowrap">Reportar bug</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={store.toggleTheme}
+              className="min-h-[44px] w-full flex items-center gap-3 px-3 py-2.5 rounded-xl border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-[13px] font-medium text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors"
+            >
+              <span className="material-symbols-outlined text-[19px]" aria-hidden="true">
+                {store.theme === 'dark' ? 'light_mode' : 'dark_mode'}
+              </span>
+              <span className="whitespace-nowrap">
+                {store.theme === 'dark' ? 'Tema claro' : 'Tema escuro'}
+              </span>
+            </button>
+          </div>
         </aside>
 
         {/* Main Content Column */}
         <div className="flex-1 min-w-0 flex flex-col max-w-[430px] lg:max-w-none mx-auto w-full">
           {/* Mobile Sticky Header */}
           <header className="lg:hidden sticky top-0 z-20 bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-sm border-b border-light-outline-variant dark:border-dark-outline-variant px-4 py-2.5 flex items-center justify-between gap-3">
-            <h1 className="font-headline text-[24px] leading-[30px] font-semibold tracking-[-0.2px] text-light-on-surface dark:text-dark-on-surface">
-              {SCREEN_TITLES[activeTab]}
+            <h1 className="font-headline text-[24px] leading-[30px] font-semibold tracking-[-0.2px] text-light-on-surface dark:text-dark-on-surface truncate">
+              {viewingUsername ? `@${viewingUsername}` : SCREEN_TITLES[activeTab]}
             </h1>
-            <button
-              id="theme-toggle"
-              type="button"
-              onClick={store.toggleTheme}
-              aria-label="Alternar tema claro e escuro"
-              className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150 shrink-0"
-            >
-              <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
-                {store.theme === 'dark' ? 'light_mode' : 'dark_mode'}
-              </span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBugModalOpen(true)}
+                aria-label="Reportar um bug"
+                title="Reportar um bug"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150 shrink-0"
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                  bug_report
+                </span>
+              </button>
+              <button
+                id="theme-toggle"
+                type="button"
+                onClick={store.toggleTheme}
+                aria-label="Alternar tema claro e escuro"
+                className="inline-flex items-center justify-center w-10 h-10 rounded-full border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container transition-colors duration-150 shrink-0"
+              >
+                <span className="material-symbols-outlined text-[20px]" aria-hidden="true">
+                  {store.theme === 'dark' ? 'light_mode' : 'dark_mode'}
+                </span>
+              </button>
+            </div>
           </header>
 
           {/* Desktop Header */}
           <header className="hidden lg:flex items-center justify-between gap-8 px-8 py-5 border-b border-light-outline-variant dark:border-dark-outline-variant">
             <h1 className="font-headline text-[32px] leading-[38px] font-semibold tracking-[-0.25px] text-light-on-surface dark:text-dark-on-surface">
-              {SCREEN_TITLES[activeTab]}
+              {viewingUsername ? `Perfil de @${viewingUsername}` : SCREEN_TITLES[activeTab]}
             </h1>
             <div className="flex items-center gap-2.5">
               {primaryReadingBook && (
@@ -309,6 +393,22 @@ export default function App() {
               </p>
             )}
 
+            {viewingUsername ? (
+              <PublicProfileScreen
+                username={viewingUsername}
+                myBooks={store.books}
+                onBack={closePublicProfile}
+                onEditOwnProfile={() => navigateTab('perfil')}
+                onOpenUserProfile={openPublicProfile}
+                onLoadPublicProfile={store.fetchPublicProfile}
+                onToggleFollow={store.toggleFollowReader}
+                onLoadConnections={store.loadConnectionsForUser}
+                onAddToMyShelf={store.addBookToShelf}
+                onSearchCatalog={store.searchCatalog}
+                onSendRecommendation={store.sendBookRecommendation}
+              />
+            ) : (
+              <>
             {activeTab === 'inicio' && (
               <HomeScreen
                 books={store.books}
@@ -323,16 +423,17 @@ export default function App() {
                 likedLogIds={store.likedLogIds}
                 onStartSession={(book) => handleStartSession(book, 'inicio')}
                 onSelectBook={(book) => handleOpenBookDetails(book, 'inicio')}
-                onNavigate={setActiveTab}
+                onNavigate={navigateTab}
                 onEditGoal={() => setGoalModalOpen(true)}
                 onFeedModeChange={store.changeFeedMode}
                 onRefreshFeed={() => void store.loadFeed(store.feedMode, false)}
                 onLoadMoreFeed={() => void store.loadFeed('following', true)}
                 onToggleLikeFeed={(logId) => void store.toggleLikeFeedItem(logId)}
                 onOpenFeedBook={handleOpenFeedBook}
+                onOpenUserProfile={openPublicProfile}
                 onFindReaders={() => {
                   setSearchScope('readers');
-                  setActiveTab('busca');
+                  navigateTab('busca');
                 }}
                 onLoadNoteComments={store.loadNoteComments}
                 onAddNoteComment={store.createNoteComment}
@@ -357,6 +458,7 @@ export default function App() {
                 onAddToShelf={store.addBookToShelf}
                 onSelectBook={(book) => handleOpenBookDetails(book, 'busca')}
                 onRecommendBook={(book) => setRecommendBook(book)}
+                onOpenUserProfile={openPublicProfile}
                 onOpenLogModal={() => setLogModalOpen(true)}
               />
             )}
@@ -367,7 +469,7 @@ export default function App() {
                 lists={store.lists}
                 onSelectBook={(book) => handleOpenBookDetails(book, 'biblioteca')}
                 onStartSession={(book) => handleStartSession(book, 'biblioteca')}
-                onNavigate={setActiveTab}
+                onNavigate={navigateTab}
                 onOpenLogModal={() => setLogModalOpen(true)}
                 onCreateList={store.createList}
                 onAddBookToList={store.addBookToUserList}
@@ -399,7 +501,15 @@ export default function App() {
                 onSignOut={store.signOutUser}
                 onUpdateGoals={store.updateGoals}
                 onUpdateProfile={store.saveUserProfile}
+                onUploadMedia={store.uploadProfileMedia}
+                onOpenPublicProfile={openPublicProfile}
+                onLoadConnections={store.loadConnectionsForUser}
+                bugReports={store.myBugReports}
+                onOpenBugModal={() => setBugModalOpen(true)}
+                onDeleteBugReport={store.removeMyBugReport}
               />
+            )}
+              </>
             )}
           </main>
         </div>
@@ -411,12 +521,12 @@ export default function App() {
         className="lg:hidden fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[430px] z-20 bg-light-surface/95 dark:bg-dark-surface/95 backdrop-blur-sm border-t border-light-outline-variant dark:border-dark-outline-variant grid grid-cols-5"
       >
         {NAV_ITEMS.map((item) => {
-          const active = activeTab === item.id;
+          const active = !viewingUsername && activeTab === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => setActiveTab(item.id)}
+              onClick={() => navigateTab(item.id)}
               aria-current={active ? 'page' : undefined}
               className={`min-h-[54px] flex flex-col items-center justify-center py-1.5 gap-0.5 border-t-2 transition-colors duration-150 ${
                 active
@@ -458,6 +568,7 @@ export default function App() {
           onDeleteBook={store.removeBookFromShelf}
           onStartSession={(book) => handleStartSession(book, 'book_detail')}
           onAddNote={store.addNote}
+          onUploadCover={store.updateBookCover}
         />
       )}
 
@@ -485,6 +596,15 @@ export default function App() {
           onClose={() => setRecommendBook(null)}
           onSearchReaders={store.searchReaders}
           onSend={store.sendBookRecommendation}
+        />
+      )}
+
+      {bugModalOpen && (
+        <BugReportModal
+          currentScreen={viewingUsername ? `/u/${viewingUsername}` : SCREEN_TITLES[activeTab]}
+          theme={store.theme}
+          onClose={() => setBugModalOpen(false)}
+          onSubmit={store.submitBugReport}
         />
       )}
     </div>

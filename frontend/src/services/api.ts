@@ -43,8 +43,15 @@ export type User = {
   bio?: string | null
   avatarUrl?: string | null
   bannerUrl?: string | null
+  accentColor?: string
   location?: string | null
+  favoriteGenres?: string[]
+  pinnedBookIds?: string[]
   top4BookIds?: string[]
+  isPublic?: boolean
+  showActivity?: boolean
+  showNotes?: boolean
+  showAnnualGoal?: boolean
   followersCount?: number
   followingCount?: number
 }
@@ -55,10 +62,74 @@ export type ReaderSearchResult = {
   displayName: string
   bio?: string | null
   avatarUrl?: string | null
+  accentColor?: string
   location?: string | null
+  isPublic?: boolean
   booksReadCount: number
   followersCount: number
   isFollowing: boolean
+}
+
+export type PublicProfileShelfBook = {
+  id: string
+  title: string
+  authors: string[]
+  coverUrl?: string | null
+  pageCount?: number | null
+  publishYear?: number | null
+  genres?: string[]
+  status: string
+  updatedAt: string
+  currentPage: number
+  totalPages: number
+}
+
+export type PublicProfileNote = {
+  id: string
+  bookId?: string | null
+  bookTitle: string
+  bookAuthors: string[]
+  bookCoverUrl?: string | null
+  noteType: 'quote' | 'reflection' | 'vocabulary'
+  pageNumber?: number | null
+  imageUrl?: string | null
+  visibility: 'private' | 'followers' | 'public'
+  shareSlug?: string | null
+  content: string
+  createdAt: string
+  likesCount: number
+  commentsCount: number
+}
+
+export type PublicProfileResponse = {
+  id: string
+  username: string
+  displayName: string
+  bio?: string | null
+  avatarUrl?: string | null
+  bannerUrl?: string | null
+  accentColor: string
+  location?: string | null
+  favoriteGenres: string[]
+  isPublic: boolean
+  showActivity: boolean
+  showNotes: boolean
+  showAnnualGoal: boolean
+  isOwner: boolean
+  isFollowing: boolean
+  canViewFull: boolean
+  followersCount: number
+  followingCount: number
+  booksReadCount: number
+  publicNotesCount: number
+  createdAt: string
+  pinnedBooks?: Book[]
+  shelf?: PublicProfileShelfBook[]
+  currentlyReading?: PublicProfileShelfBook[]
+  commonBooks?: Book[]
+  publicNotes?: PublicProfileNote[]
+  annualChallenge?: AnnualChallenge
+  stats?: Record<string, unknown>
 }
 
 export type PrivacySettings = {
@@ -83,6 +154,9 @@ export type AnnualChallenge = {
 export type SocialUser = {
   id: string
   username: string
+  displayName?: string
+  avatarUrl?: string | null
+  accentColor?: string
   followedAt: string
 }
 
@@ -110,7 +184,7 @@ export type FeedItem = {
   id: string
   createdAt: string
   source?: 'log' | 'review' | 'note'
-  user: { username: string }
+  user: { username: string; avatarUrl?: string | null; accentColor?: string }
   bookId?: string
   book: { title: string; authors: string[]; coverUrl?: string | null }
   rating: number | null
@@ -411,8 +485,30 @@ export function getPopularBooks(limit = 8) {
   return request<Array<Book & { averageRating?: number }>>(`/api/v1/books/popular?limit=${limit}`)
 }
 
-export function getBook(id: string) {
-  return request<BookDetails>(`/api/v1/books/${encodeURIComponent(id)}`)
+export async function getBook(id: string): Promise<BookDetails> {
+  const raw = await request<
+    | BookDetails
+    | {
+        book: Book
+        summary?: {
+          averageRating?: number
+          ratingsCount?: number
+          histogram?: Record<string, number>
+        }
+        reviews?: ReadingLog[]
+      }
+  >(`/api/v1/books/${encodeURIComponent(id)}`)
+
+  if (raw && typeof raw === 'object' && 'book' in raw && raw.book) {
+    return {
+      ...raw.book,
+      averageRating: raw.summary?.averageRating,
+      ratingsCount: raw.summary?.ratingsCount,
+      histogram: raw.summary?.histogram,
+      reviews: raw.reviews,
+    }
+  }
+  return raw as BookDetails
 }
 
 // ── Feed Social ──────────────────────────────────────────────────────────────
@@ -441,16 +537,37 @@ export function getProfile(username: string) {
   )
 }
 
+export function getPublicUserProfile(username: string) {
+  return request<PublicProfileResponse>(`/api/v1/users/${encodeURIComponent(username)}`)
+}
+
 export function updateUserProfile(profile: {
   displayName: string
   bio?: string | null
   avatarUrl?: string | null
   bannerUrl?: string | null
+  accentColor?: string
   location?: string | null
+  favoriteGenres?: string[]
+  pinnedBookIds?: string[]
+  isPublic?: boolean
+  showActivity?: boolean
+  showNotes?: boolean
+  showAnnualGoal?: boolean
 }) {
-  return request<null>('/api/v1/users/me/profile', {
+  return request<User | null>('/api/v1/users/me/profile', {
     method: 'PUT',
     body: JSON.stringify(profile),
+  })
+}
+
+export function uploadUserMedia(kind: 'avatar' | 'banner', file: File) {
+  const form = new FormData()
+  form.append('kind', kind)
+  form.append('file', file)
+  return request<{ url: string; kind: 'avatar' | 'banner' }>('/api/v1/users/me/media', {
+    method: 'POST',
+    body: form,
   })
 }
 
@@ -513,16 +630,18 @@ export function getUserAnnualChallenge(username: string, year = new Date().getFu
   )
 }
 
-export function followUser(userId: string) {
-  return request<{ following: boolean }>(`/api/v1/users/${encodeURIComponent(userId)}/follow`, {
-    method: 'POST',
-  })
+export function followUser(userIdOrUsername: string) {
+  return request<{ following: boolean; followersCount?: number; followingCount?: number }>(
+    `/api/v1/users/${encodeURIComponent(userIdOrUsername)}/follow`,
+    { method: 'POST' },
+  )
 }
 
-export function unfollowUser(userId: string) {
-  return request<{ following: boolean }>(`/api/v1/users/${encodeURIComponent(userId)}/follow`, {
-    method: 'DELETE',
-  })
+export function unfollowUser(userIdOrUsername: string) {
+  return request<{ following: boolean; followersCount?: number; followingCount?: number }>(
+    `/api/v1/users/${encodeURIComponent(userIdOrUsername)}/follow`,
+    { method: 'DELETE' },
+  )
 }
 
 export function getFollowers(userId: string) {
@@ -809,4 +928,70 @@ export function updateRecommendationStatus(
       body: JSON.stringify({ status, addToShelf }),
     },
   )
+}
+
+export type BugCategory =
+  | 'ui'
+  | 'auth'
+  | 'books'
+  | 'feed'
+  | 'notes'
+  | 'profile'
+  | 'performance'
+  | 'other'
+
+export type BugSeverity = 'low' | 'medium' | 'high' | 'critical'
+
+export type BugStatus = 'open' | 'in_progress' | 'resolved' | 'closed'
+
+export type BugReport = {
+  id: string
+  userId: string
+  title: string
+  description: string
+  category: BugCategory
+  severity: BugSeverity
+  status: BugStatus
+  pageUrl?: string | null
+  screenName?: string | null
+  stepsToReproduce?: string | null
+  screenshotUrl?: string | null
+  clientMetadata?: Record<string, unknown>
+  createdAt: string
+  updatedAt: string
+}
+
+export function createBugReport(payload: {
+  title: string
+  description: string
+  category: BugCategory
+  severity: BugSeverity
+  pageUrl?: string
+  screenName?: string
+  stepsToReproduce?: string
+  clientMetadata?: Record<string, unknown>
+}) {
+  return request<BugReport>('/api/v1/bug-reports/', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function uploadBugReportScreenshot(reportId: string, file: File) {
+  const form = new FormData()
+  form.append('screenshot', file)
+  return request<BugReport>(`/api/v1/bug-reports/${encodeURIComponent(reportId)}/screenshot`, {
+    method: 'POST',
+    body: form,
+  })
+}
+
+export function listMyBugReports(limit = 20) {
+  return request<BugReport[]>(`/api/v1/bug-reports/me?limit=${limit}`)
+}
+
+export function deleteMyBugReport(reportId: string) {
+  return request<null>(`/api/v1/bug-reports/${encodeURIComponent(reportId)}`, {
+    method: 'DELETE',
+  })
 }

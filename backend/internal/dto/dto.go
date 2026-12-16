@@ -48,11 +48,18 @@ type UpdateMeRequest struct {
 }
 
 type UpdateProfileRequest struct {
-	DisplayName string  `json:"displayName"`
-	Bio         *string `json:"bio"`
-	AvatarURL   *string `json:"avatarUrl"`
-	BannerURL   *string `json:"bannerUrl"`
-	Location    *string `json:"location"`
+	DisplayName    string   `json:"displayName"`
+	Bio            *string  `json:"bio"`
+	AvatarURL      *string  `json:"avatarUrl"`
+	BannerURL      *string  `json:"bannerUrl"`
+	AccentColor    *string  `json:"accentColor"`
+	Location       *string  `json:"location"`
+	FavoriteGenres []string `json:"favoriteGenres"`
+	PinnedBookIDs  []string `json:"pinnedBookIds"`
+	IsPublic       *bool    `json:"isPublic"`
+	ShowActivity   *bool    `json:"showActivity"`
+	ShowNotes      *bool    `json:"showNotes"`
+	ShowAnnualGoal *bool    `json:"showAnnualGoal"`
 }
 
 type UpdatePrivacyRequest struct {
@@ -211,4 +218,15 @@ type CreateRecommendationRequest struct {
 type UpdateRecommendationStatusRequest struct {
 	Status     string `json:"status"`
 	AddToShelf *bool  `json:"addToShelf"`
+}
+
+type CreateBugReportRequest struct {
+	Title            string                 `json:"title"`
+	Description      string                 `json:"description"`
+	Category         string                 `json:"category"`
+	Severity         string                 `json:"severity"`
+	PageURL          *string                `json:"pageUrl"`
+	ScreenName       *string                `json:"screenName"`
+	StepsToReproduce *string                `json:"stepsToReproduce"`
+	ClientMetadata   map[string]interface{} `json:"clientMetadata"`
 }

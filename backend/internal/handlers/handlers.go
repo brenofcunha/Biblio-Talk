@@ -32,6 +32,7 @@ type Handler struct {
 	Stats           *services.StatsService
 	Diary           *services.DiaryService
 	Recommendations *services.RecommendationService
+	BugReports      *services.BugReportService
 }
 
 func New(cfg config.Config, db *pgxpool.Pool, userRepo *repositories.UserRepository, auth *services.AuthService, users *services.UserService, books *services.BookService, logs *services.LogService, shelves *services.ShelfService, lists *services.ListService, feed *services.FeedService, stats *services.StatsService, diary *services.DiaryService) *Handler {
@@ -40,6 +41,11 @@ func New(cfg config.Config, db *pgxpool.Pool, userRepo *repositories.UserReposit
 
 func (h *Handler) WithRecommendations(rec *services.RecommendationService) *Handler {
 	h.Recommendations = rec
+	return h
+}
+
+func (h *Handler) WithBugReports(br *services.BugReportService) *Handler {
+	h.BugReports = br
 	return h
 }
 
@@ -307,7 +313,8 @@ func (h *Handler) Me(c *fiber.Ctx) error {
 func (h *Handler) PublicProfile(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	u, err := h.Users.GetPublicProfile(ctx, c.Params("username"), parseYear(c))
+	viewerID, _ := c.Locals("userId").(string)
+	u, err := h.Users.GetPublicProfileForViewer(ctx, viewerID, c.Params("username"), parseYear(c))
 	if err != nil {
 		return mapError(c, err, "Falha ao carregar perfil")
 	}
@@ -334,13 +341,90 @@ func (h *Handler) UpdateProfile(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	err := h.Users.UpdateProfile(ctx, c.Locals("userId").(string), models.User{
-		DisplayName: req.DisplayName, Bio: req.Bio, AvatarURL: req.AvatarURL, BannerURL: req.BannerURL, Location: req.Location,
+	userID := c.Locals("userId").(string)
+	existing, err := h.UserRepo.FindByID(ctx, userID)
+	if err != nil {
+		return userError(c, err, "Usuário não encontrado")
+	}
+
+	accent := existing.AccentColor
+	if req.AccentColor != nil {
+		accent = *req.AccentColor
+	}
+	genres := existing.FavoriteGenres
+	if req.FavoriteGenres != nil {
+		genres = req.FavoriteGenres
+	}
+	pinned := existing.PinnedBookIDs
+	if req.PinnedBookIDs != nil {
+		pinned = req.PinnedBookIDs
+	}
+	isPublic := existing.IsPublic
+	if req.IsPublic != nil {
+		isPublic = *req.IsPublic
+	}
+	showActivity := existing.ShowActivity
+	if req.ShowActivity != nil {
+		showActivity = *req.ShowActivity
+	}
+	showNotes := existing.ShowNotes
+	if req.ShowNotes != nil {
+		showNotes = *req.ShowNotes
+	}
+	showAnnualGoal := existing.ShowAnnualGoal
+	if req.ShowAnnualGoal != nil {
+		showAnnualGoal = *req.ShowAnnualGoal
+	}
+
+	err = h.Users.UpdateProfile(ctx, userID, models.User{
+		DisplayName:    req.DisplayName,
+		Bio:            req.Bio,
+		AvatarURL:      req.AvatarURL,
+		BannerURL:      req.BannerURL,
+		AccentColor:    accent,
+		Location:       req.Location,
+		FavoriteGenres: genres,
+		PinnedBookIDs:  pinned,
+		IsPublic:       isPublic,
+		ShowActivity:   showActivity,
+		ShowNotes:      showNotes,
+		ShowAnnualGoal: showAnnualGoal,
 	})
 	if err != nil {
 		return userError(c, err, "Falha ao atualizar perfil")
 	}
-	return utils.Success(c, fiber.StatusOK, nil, "Perfil atualizado")
+	updated, err := h.Users.GetMyProfile(ctx, userID, time.Now().Year())
+	if err != nil {
+		return utils.Success(c, fiber.StatusOK, nil, "Perfil atualizado")
+	}
+	return utils.Success(c, fiber.StatusOK, updated, "Perfil atualizado")
+}
+
+func (h *Handler) UploadUserMedia(c *fiber.Ctx) error {
+	kind := c.FormValue("kind", "avatar")
+	fileHeader, err := c.FormFile("file")
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "missingFile", "Envie uma imagem no campo file", err.Error())
+	}
+	if fileHeader.Size > 5*1024*1024 {
+		return utils.Fail(c, fiber.StatusBadRequest, "fileTooLarge", "A imagem deve ter no máximo 5 MB", "")
+	}
+	f, err := fileHeader.Open()
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Não foi possível abrir o arquivo enviado", err.Error())
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 5*1024*1024+1))
+	if err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Falha ao ler arquivo", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	url, err := h.Users.UploadUserMedia(ctx, c.Locals("userId").(string), kind, fileHeader.Header.Get("Content-Type"), data)
+	if err != nil {
+		return userError(c, err, "Falha ao enviar mídia do perfil")
+	}
+	return utils.Success(c, fiber.StatusOK, map[string]string{"url": url, "kind": kind}, "Mídia atualizada")
 }
 
 func (h *Handler) UpdatePrivacy(c *fiber.Ctx) error {
@@ -480,7 +564,7 @@ func userError(c *fiber.Ctx, err error, fallback string) error {
 func (h *Handler) Follow(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	created, err := h.Users.Follow(ctx, c.Locals("userId").(string), c.Params("id"))
+	created, followersCount, followingCount, err := h.Users.FollowWithCounts(ctx, c.Locals("userId").(string), c.Params("id"))
 	if err != nil {
 		return socialError(c, err, "Falha ao seguir usuário")
 	}
@@ -490,13 +574,17 @@ func (h *Handler) Follow(c *fiber.Ctx) error {
 		status = fiber.StatusOK
 		message = "Você já segue este usuário"
 	}
-	return utils.Success(c, status, map[string]bool{"following": true}, message)
+	return utils.Success(c, status, map[string]interface{}{
+		"following":      true,
+		"followersCount": followersCount,
+		"followingCount": followingCount,
+	}, message)
 }
 
 func (h *Handler) Unfollow(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	removed, err := h.Users.Unfollow(ctx, c.Locals("userId").(string), c.Params("id"))
+	removed, followersCount, followingCount, err := h.Users.UnfollowWithCounts(ctx, c.Locals("userId").(string), c.Params("id"))
 	if err != nil {
 		return socialError(c, err, "Falha ao deixar de seguir usuário")
 	}
@@ -504,7 +592,11 @@ func (h *Handler) Unfollow(c *fiber.Ctx) error {
 	if !removed {
 		message = "Você não seguia este usuário"
 	}
-	return utils.Success(c, fiber.StatusOK, map[string]bool{"following": false}, message)
+	return utils.Success(c, fiber.StatusOK, map[string]interface{}{
+		"following":      false,
+		"followersCount": followersCount,
+		"followingCount": followingCount,
+	}, message)
 }
 
 func socialError(c *fiber.Ctx, err error, fallback string) error {
@@ -521,14 +613,15 @@ func socialError(c *fiber.Ctx, err error, fallback string) error {
 func (h *Handler) Followers(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	canView, err := h.Users.CanViewByID(ctx, c.Params("id"), "profile")
+	viewerID, _ := c.Locals("userId").(string)
+	targetID, canView, err := h.Users.CanViewerSeeSocialList(ctx, viewerID, c.Params("id"))
 	if err != nil {
 		return mapError(c, err, "Usuário não encontrado")
 	}
 	if !canView {
 		return utils.Fail(c, fiber.StatusNotFound, "notFound", "Usuário não encontrado", "")
 	}
-	data, err := h.UserRepo.ListFollowers(ctx, c.Params("id"))
+	data, err := h.UserRepo.ListFollowers(ctx, targetID)
 	if err != nil {
 		return mapError(c, err, "Falha ao listar seguidores")
 	}
@@ -538,14 +631,15 @@ func (h *Handler) Followers(c *fiber.Ctx) error {
 func (h *Handler) Following(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	canView, err := h.Users.CanViewByID(ctx, c.Params("id"), "profile")
+	viewerID, _ := c.Locals("userId").(string)
+	targetID, canView, err := h.Users.CanViewerSeeSocialList(ctx, viewerID, c.Params("id"))
 	if err != nil {
 		return mapError(c, err, "Usuário não encontrado")
 	}
 	if !canView {
 		return utils.Fail(c, fiber.StatusNotFound, "notFound", "Usuário não encontrado", "")
 	}
-	data, err := h.UserRepo.ListFollowing(ctx, c.Params("id"))
+	data, err := h.UserRepo.ListFollowing(ctx, targetID)
 	if err != nil {
 		return mapError(c, err, "Falha ao listar seguindo")
 	}

@@ -6,6 +6,7 @@ bin/
 dist/
 build/
 node_modules/
+uploads/
 
 *.log
 .abacus.donotdelete

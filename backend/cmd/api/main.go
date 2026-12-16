@@ -45,14 +45,16 @@ func main() {
 	statsRepo := repositories.NewStatsRepository(db)
 	diaryRepo := repositories.NewDiaryRepository(db)
 	recRepo := repositories.NewRecommendationRepository(db)
+	bugRepo := repositories.NewBugReportRepository(db)
 
 	statsPool := async.NewStatsWorkerPool(statsRepo, logger, 4, 200)
 	defer statsPool.Shutdown()
 
 	mailer := services.NewSMTPMailer(cfg.SMTPHost, cfg.SMTPPort, cfg.SMTPUsername, cfg.SMTPPassword, cfg.SMTPFrom)
-	storageSvc := services.NewSupabaseStorageService(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey, cfg.SupabaseCoversBucket, cfg.SupabaseNotesBucket)
+	storageSvc := services.NewSupabaseStorageService(cfg.SupabaseURL, cfg.SupabaseServiceRoleKey, cfg.SupabaseCoversBucket, cfg.SupabaseNotesBucket).
+		WithUserMedia(cfg.SupabaseUserMediaBucket, cfg.PublicBaseURL)
 	authSvc := services.NewAuthService(userRepo, authRepo, mailer, cfg.JWTSecret, cfg.JWTExpiration, cfg.RefreshTokenExpiration, cfg.FrontendURL)
-	usersSvc := services.NewUserService(userRepo, statsRepo)
+	usersSvc := services.NewUserService(userRepo, statsRepo).WithStorage(storageSvc)
 	booksSvc := services.NewBookService(bookRepo, cfg.OpenLibraryURL, cfg.GoogleBooksURL, cfg.GoogleBooksAPIKey).WithStorage(storageSvc)
 	logsSvc := services.NewLogService(db, logRepo, shelfRepo, userRepo, statsPool)
 	shelfSvc := services.NewShelfService(shelfRepo)
@@ -61,9 +63,21 @@ func main() {
 	statsSvc := services.NewStatsService(statsRepo)
 	diarySvc := services.NewDiaryService(diaryRepo).WithStorage(storageSvc)
 	recSvc := services.NewRecommendationService(recRepo)
+	bugSvc := services.NewBugReportService(bugRepo, storageSvc)
 
-	h := handlers.New(cfg, db, userRepo, authSvc, usersSvc, booksSvc, logsSvc, shelfSvc, listSvc, feedSvc, statsSvc, diarySvc).WithRecommendations(recSvc)
+	h := handlers.New(cfg, db, userRepo, authSvc, usersSvc, booksSvc, logsSvc, shelfSvc, listSvc, feedSvc, statsSvc, diarySvc).
+		WithRecommendations(recSvc).
+		WithBugReports(bugSvc)
 	app := router.Build(cfg, h, logger)
+
+	// Background backfill on startup: heal and mirror missing/external book covers into Storage
+	go func() {
+		backfillCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		if healed := booksSvc.BackfillMissingCovers(backfillCtx, 50); healed > 0 {
+			logger.Info("capas de livros espelhadas/corrigidas no startup", "count", healed)
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()

@@ -9,6 +9,7 @@ import type {
   UserProfileView,
 } from '../types/biblio';
 import { BookCover } from './BookCover';
+import { UserAvatar } from './UserAvatar';
 
 interface HomeScreenProps {
   books: BookItem[];
@@ -30,6 +31,7 @@ interface HomeScreenProps {
   onLoadMoreFeed: () => void;
   onToggleLikeFeed: (logId: string) => void;
   onOpenFeedBook: (item: FeedItem) => void;
+  onOpenUserProfile: (username: string) => void;
   onFindReaders: () => void;
   onLoadNoteComments: (noteId: string) => Promise<NoteComment[]>;
   onAddNoteComment: (noteId: string, content: string, hasSpoiler: boolean) => Promise<NoteComment | null>;
@@ -64,6 +66,7 @@ export function HomeScreen({
   onLoadMoreFeed,
   onToggleLikeFeed,
   onOpenFeedBook,
+  onOpenUserProfile,
   onFindReaders,
   onLoadNoteComments,
   onAddNoteComment,
@@ -372,21 +375,35 @@ export function HomeScreen({
                     className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col gap-3"
                   >
                     <div className="flex items-center justify-between gap-2 text-[12px] text-light-on-surface-variant dark:text-dark-on-surface-variant">
-                      <span className="truncate">
-                        <strong className="font-semibold text-light-on-surface dark:text-dark-on-surface">
-                          @{item.user?.username || 'leitor'}
-                        </strong>{' '}
-                        {item.source === 'review'
-                          ? 'publicou uma resenha'
-                          : item.source === 'note'
-                            ? item.noteType === 'quote'
-                              ? 'compartilhou uma citação'
-                              : item.noteType === 'vocabulary'
-                                ? 'compartilhou um vocabulário'
-                                : 'compartilhou uma reflexão'
-                            : 'registrou uma leitura'}
-                        {item.source === 'note' && item.pageNumber ? ` · p. ${item.pageNumber}` : ''}
-                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => item.user?.username && onOpenUserProfile(item.user.username)}
+                          className="inline-flex items-center gap-1.5 shrink-0 hover:underline text-left"
+                        >
+                          <UserAvatar
+                            name={item.user?.username || 'leitor'}
+                            avatarUrl={item.user?.avatarUrl}
+                            accentColor={item.user?.accentColor}
+                            size="xs"
+                          />
+                          <strong className="font-semibold text-light-on-surface dark:text-dark-on-surface">
+                            @{item.user?.username || 'leitor'}
+                          </strong>
+                        </button>
+                        <span className="truncate">
+                          {item.source === 'review'
+                            ? 'publicou uma resenha'
+                            : item.source === 'note'
+                              ? item.noteType === 'quote'
+                                ? 'compartilhou uma citação'
+                                : item.noteType === 'vocabulary'
+                                  ? 'compartilhou um vocabulário'
+                                  : 'compartilhou uma reflexão'
+                              : 'registrou uma leitura'}
+                          {item.source === 'note' && item.pageNumber ? ` · p. ${item.pageNumber}` : ''}
+                        </span>
+                      </div>
                       <time className="shrink-0 tabular-nums">
                         {formatDatePtBr(item.createdAt, 'Recentemente')}
                       </time>
@@ -523,7 +540,13 @@ export function HomeScreen({
                                   className="p-2.5 rounded-lg bg-light-surface-container dark:bg-dark-surface-container text-[12px] flex flex-col gap-1"
                                 >
                                   <div className="flex items-center justify-between gap-2">
-                                    <strong className="font-semibold">@{comment.username}</strong>
+                                    <button
+                                      type="button"
+                                      onClick={() => onOpenUserProfile(comment.username)}
+                                      className="font-semibold hover:underline"
+                                    >
+                                      @{comment.username}
+                                    </button>
                                     <span className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant tabular-nums">
                                       {formatDatePtBr(comment.createdAt, 'Agora')}
                                     </span>
@@ -636,9 +659,13 @@ export function HomeScreen({
                       <div className="min-w-0 flex-1">
                         <p className="text-[11px] text-light-on-surface-variant dark:text-dark-on-surface-variant truncate">
                           Indicado por{' '}
-                          <strong className="text-light-primary dark:text-dark-primary">
+                          <button
+                            type="button"
+                            onClick={() => onOpenUserProfile(rec.sender.username)}
+                            className="font-semibold text-light-primary dark:text-dark-primary hover:underline"
+                          >
                             @{rec.sender.username}
-                          </strong>
+                          </button>
                         </p>
                         <h3 className="font-title text-[14px] font-semibold truncate">
                           {rec.book.title}

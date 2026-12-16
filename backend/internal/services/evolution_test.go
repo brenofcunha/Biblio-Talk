@@ -74,3 +74,66 @@ func TestRecommendationServiceValidation(t *testing.T) {
 		t.Fatalf("expected ErrInvalidRecommendation for invalid status, got %v", err)
 	}
 }
+
+func TestProfileMediaAndGenresValidation(t *testing.T) {
+	validPreset := "preset:stack-books"
+	if err := ValidateMediaReference(&validPreset); err != nil {
+		t.Fatalf("expected valid preset, got %v", err)
+	}
+	validURL := "https://example.supabase.co/storage/v1/object/public/user-media/u1/avatar.webp?t=123"
+	if err := ValidateMediaReference(&validURL); err != nil {
+		t.Fatalf("expected valid https URL, got %v", err)
+	}
+	badPreset := "preset:../etc/passwd"
+	if err := ValidateMediaReference(&badPreset); err == nil {
+		t.Fatalf("expected invalid preset to fail")
+	}
+	badScheme := "javascript:alert(1)"
+	if err := ValidateMediaReference(&badScheme); err == nil {
+		t.Fatalf("expected javascript: URL to fail")
+	}
+
+	if _, err := validateFavoriteGenres([]string{"A", "B", "C", "D", "E", "F"}); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("expected error when more than 5 genres")
+	}
+	genres, err := validateFavoriteGenres([]string{" Filosofia ", "filosofia", "Clássicos"})
+	if err != nil || len(genres) != 2 {
+		t.Fatalf("expected 2 deduplicated genres, got %v (err=%v)", genres, err)
+	}
+}
+
+func TestBugReportValidation(t *testing.T) {
+	svc := NewBugReportService(nil, nil)
+	userID := uuid.NewString()
+
+	if _, err := svc.Create(context.Background(), userID, dto.CreateBugReportRequest{
+		Title:       "Oi",
+		Description: "Descrição com mais de dez caracteres.",
+	}); !errors.Is(err, ErrInvalidBugReport) {
+		t.Fatalf("expected ErrInvalidBugReport for short title, got %v", err)
+	}
+
+	if _, err := svc.Create(context.Background(), userID, dto.CreateBugReportRequest{
+		Title:       "Botão travado",
+		Description: "Curta",
+	}); !errors.Is(err, ErrInvalidBugReport) {
+		t.Fatalf("expected ErrInvalidBugReport for short description, got %v", err)
+	}
+
+	if _, err := svc.Create(context.Background(), userID, dto.CreateBugReportRequest{
+		Title:       "Botão travado",
+		Description: "Ao clicar em salvar o botão não responde.",
+		Category:    "invalida",
+	}); !errors.Is(err, ErrInvalidBugReport) {
+		t.Fatalf("expected ErrInvalidBugReport for invalid category, got %v", err)
+	}
+
+	if _, err := svc.Create(context.Background(), userID, dto.CreateBugReportRequest{
+		Title:       "Botão travado",
+		Description: "Ao clicar em salvar o botão não responde.",
+		Category:    "ui",
+		Severity:    "urgente",
+	}); !errors.Is(err, ErrInvalidBugReport) {
+		t.Fatalf("expected ErrInvalidBugReport for invalid severity, got %v", err)
+	}
+}

@@ -44,7 +44,15 @@ func (s *BookService) Search(ctx context.Context, query string, limit int) ([]mo
 		return nil, err
 	}
 	if len(local) > 0 {
-		return local, nil
+		healed := make([]models.Book, 0, len(local))
+		for i := range local {
+			b := local[i]
+			if s.needsCoverHeal(&b) {
+				b = *s.ensureReliableCover(ctx, &b)
+			}
+			healed = append(healed, b)
+		}
+		return healed, nil
 	}
 	external, err := s.searchOpenLibrary(ctx, query, limit)
 	if err != nil || len(external) == 0 {
@@ -64,16 +72,13 @@ func (s *BookService) Search(ctx context.Context, query string, limit int) ([]mo
 		if err != nil {
 			continue
 		}
-		saved = s.mirrorCoverIfNeeded(ctx, saved)
+		saved = s.ensureReliableCover(ctx, saved)
 		persisted = append(persisted, *saved)
 	}
 	return persisted, nil
 }
 
 func (s *BookService) UploadCover(ctx context.Context, bookID, contentType string, data []byte) (*models.Book, error) {
-	if s.storage == nil || !s.storage.IsConfigured() {
-		return nil, ErrStorageNotReady
-	}
 	if len(data) < minValidImageBytes || len(data) > maxCoverUploadBytes {
 		return nil, ErrInvalidCoverImage
 	}
@@ -84,19 +89,151 @@ func (s *BookService) UploadCover(ctx context.Context, bookID, contentType strin
 	if !strings.HasPrefix(ct, "image/") {
 		ct = http.DetectContentType(data)
 	}
-	ext, ok := extensionForImageContentType(ct)
-	if !ok {
+	if _, ok := extensionForImageContentType(ct); !ok {
 		return nil, ErrInvalidCoverImage
 	}
 	if _, err := s.books.GetByID(ctx, bookID); err != nil {
 		return nil, err
 	}
-	objectPath := bookID + ext
-	publicURL, err := s.storage.UploadObject(ctx, s.storage.CoversBucket(), objectPath, ct, data)
+	storage := s.storage
+	if storage == nil {
+		storage = NewSupabaseStorageService("", "", "", "")
+	}
+	publicURL, objectPath, err := storage.UploadBookCover(ctx, bookID, ct, data)
 	if err != nil {
 		return nil, err
 	}
 	return s.books.UpdateCover(ctx, bookID, publicURL, &objectPath, "upload")
+}
+
+func (s *BookService) needsCoverHeal(b *models.Book) bool {
+	if b == nil {
+		return false
+	}
+	if b.CoverSource != nil && *b.CoverSource == "upload" {
+		return false
+	}
+	if b.CoverURL == nil || strings.TrimSpace(*b.CoverURL) == "" {
+		return true
+	}
+	// If Supabase Storage is configured in production, ensure every cover is mirrored into Supabase Storage
+	if s.storage != nil && s.storage.IsConfigured() {
+		if b.CoverStoragePath == nil || strings.TrimSpace(*b.CoverStoragePath) == "" {
+			return true
+		}
+		if !strings.Contains(*b.CoverURL, "/storage/v1/object/public/") {
+			return true
+		}
+	} else if b.CoverStoragePath == nil || strings.TrimSpace(*b.CoverStoragePath) == "" {
+		// Locally also mirror external covers so broken third-party hotlinks never happen
+		return true
+	}
+	return false
+}
+
+// ensureReliableCover guarantees a valid, mirrored cover via cascade:
+// existing URL -> Open Library ISBN -> Google Books (ISBN / title+author), persisted in Storage.
+func (s *BookService) ensureReliableCover(ctx context.Context, saved *models.Book) *models.Book {
+	if saved == nil || !s.needsCoverHeal(saved) {
+		return saved
+	}
+	storage := s.storage
+	if storage == nil {
+		return saved
+	}
+
+	type candidate struct {
+		url    string
+		source string
+	}
+	candidates := []candidate{}
+	if saved.CoverURL != nil && strings.TrimSpace(*saved.CoverURL) != "" {
+		src := "openlibrary"
+		if saved.CoverSource != nil && *saved.CoverSource != "" {
+			src = *saved.CoverSource
+		}
+		candidates = append(candidates, candidate{url: *saved.CoverURL, source: src})
+	}
+	if saved.ISBN13 != nil && strings.TrimSpace(*saved.ISBN13) != "" {
+		candidates = append(candidates, candidate{
+			url:    fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", *saved.ISBN13),
+			source: "openlibrary",
+		})
+	} else if saved.ISBN != nil && strings.TrimSpace(*saved.ISBN) != "" {
+		candidates = append(candidates, candidate{
+			url:    fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", strings.TrimSpace(*saved.ISBN)),
+			source: "openlibrary",
+		})
+	}
+
+	seen := map[string]bool{}
+	tryMirror := func(rawURL, source string) *models.Book {
+		norm := NormalizeCoverURL(rawURL)
+		if norm == "" || seen[norm] {
+			return nil
+		}
+		seen[norm] = true
+		publicURL, storagePath, err := storage.MirrorRemoteImage(ctx, storage.CoversBucket(), saved.ID, norm)
+		if err != nil {
+			return nil
+		}
+		updated, err := s.books.UpdateCover(ctx, saved.ID, publicURL, &storagePath, source)
+		if err != nil {
+			return nil
+		}
+		return updated
+	}
+
+	for _, c := range candidates {
+		if updated := tryMirror(c.url, c.source); updated != nil {
+			return updated
+		}
+	}
+
+	// Fallback: Google Books lookup by ISBN or Title+Author
+	if gbCover := s.lookupGoogleBooksCover(ctx, saved); gbCover != "" {
+		if updated := tryMirror(gbCover, "google_books"); updated != nil {
+			return updated
+		}
+		// Even if mirroring fails transiently, save normalized HTTPS URL if book had no cover
+		if saved.CoverURL == nil || strings.TrimSpace(*saved.CoverURL) == "" {
+			if updated, err := s.books.UpdateCover(ctx, saved.ID, gbCover, nil, "google_books"); err == nil {
+				return updated
+			}
+		}
+	}
+
+	return saved
+}
+
+// BackfillMissingCovers heals existing database books whose covers are missing or unmirrored.
+func (s *BookService) BackfillMissingCovers(ctx context.Context, batchLimit int) int {
+	if s.books == nil || s.storage == nil {
+		return 0
+	}
+	if batchLimit <= 0 {
+		batchLimit = 40
+	}
+	books, err := s.books.ListBooksNeedingCoverHeal(ctx, batchLimit)
+	if err != nil {
+		return 0
+	}
+	healed := 0
+	for i := range books {
+		if ctx.Err() != nil {
+			break
+		}
+		b := books[i]
+		beforeURL := ""
+		if b.CoverURL != nil {
+			beforeURL = *b.CoverURL
+		}
+		after := s.ensureReliableCover(ctx, &b)
+		if after != nil && after.CoverStoragePath != nil && (*after.CoverURL != beforeURL || *after.CoverStoragePath != "") {
+			healed++
+		}
+	}
+	return healed
 }
 
 func (s *BookService) enrichMissingCover(ctx context.Context, b *models.Book) {
@@ -388,7 +525,14 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 }
 
 func (s *BookService) GetDetail(ctx context.Context, id string) (map[string]interface{}, error) {
-	return s.books.GetBookDetail(ctx, id)
+	detail, err := s.books.GetBookDetail(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if book, ok := detail["book"].(*models.Book); ok && s.needsCoverHeal(book) {
+		detail["book"] = s.ensureReliableCover(ctx, book)
+	}
+	return detail, nil
 }
 
 func (s *BookService) Popular(ctx context.Context, limit int) ([]map[string]interface{}, error) {

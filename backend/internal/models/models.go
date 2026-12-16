@@ -3,17 +3,24 @@ package models
 import "time"
 
 type User struct {
-	ID           string    `json:"id" db:"id"`
-	Username     string    `json:"username" db:"username"`
-	DisplayName  string    `json:"displayName" db:"display_name"`
-	Email        string    `json:"email" db:"email"`
-	PasswordHash string    `json:"-" db:"password_hash"`
-	Bio          *string   `json:"bio" db:"bio"`
-	AvatarURL    *string   `json:"avatarUrl" db:"avatar_url"`
-	BannerURL    *string   `json:"bannerUrl" db:"banner_url"`
-	Location     *string   `json:"location" db:"location"`
-	Top4BookIDs  []string  `json:"top4BookIds" db:"top_4_book_ids"`
-	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
+	ID             string    `json:"id" db:"id"`
+	Username       string    `json:"username" db:"username"`
+	DisplayName    string    `json:"displayName" db:"display_name"`
+	Email          string    `json:"email" db:"email"`
+	PasswordHash   string    `json:"-" db:"password_hash"`
+	Bio            *string   `json:"bio" db:"bio"`
+	AvatarURL      *string   `json:"avatarUrl" db:"avatar_url"`
+	BannerURL      *string   `json:"bannerUrl" db:"banner_url"`
+	AccentColor    string    `json:"accentColor" db:"accent_color"`
+	Location       *string   `json:"location" db:"location"`
+	FavoriteGenres []string  `json:"favoriteGenres" db:"favorite_genres"`
+	PinnedBookIDs  []string  `json:"pinnedBookIds" db:"pinned_book_ids"`
+	Top4BookIDs    []string  `json:"top4BookIds" db:"top_4_book_ids"`
+	IsPublic       bool      `json:"isPublic" db:"is_public"`
+	ShowActivity   bool      `json:"showActivity" db:"show_activity"`
+	ShowNotes      bool      `json:"showNotes" db:"show_notes"`
+	ShowAnnualGoal bool      `json:"showAnnualGoal" db:"show_annual_goal"`
+	CreatedAt      time.Time `json:"createdAt" db:"created_at"`
 }
 
 type PrivacySettings struct {
@@ -274,4 +281,22 @@ type YearStats struct {
 	MostReadAuthorPages int                `json:"mostReadAuthorPages"`
 	NetworkWeekBooks    int                `json:"networkWeekBooks"`
 	NetworkWeekPeople   int                `json:"networkWeekPeople"`
+}
+
+type BugReport struct {
+	ID                    string                 `json:"id" db:"id"`
+	UserID                string                 `json:"userId" db:"user_id"`
+	Title                 string                 `json:"title" db:"title"`
+	Description           string                 `json:"description" db:"description"`
+	Category              string                 `json:"category" db:"category"`
+	Severity              string                 `json:"severity" db:"severity"`
+	Status                string                 `json:"status" db:"status"`
+	PageURL               *string                `json:"pageUrl,omitempty" db:"page_url"`
+	ScreenName            *string                `json:"screenName,omitempty" db:"screen_name"`
+	StepsToReproduce      *string                `json:"stepsToReproduce,omitempty" db:"steps_to_reproduce"`
+	ScreenshotURL         *string                `json:"screenshotUrl,omitempty" db:"screenshot_url"`
+	ScreenshotStoragePath *string                `json:"-" db:"screenshot_storage_path"`
+	ClientMetadata        map[string]interface{} `json:"clientMetadata" db:"client_metadata"`
+	CreatedAt             time.Time              `json:"createdAt" db:"created_at"`
+	UpdatedAt             time.Time              `json:"updatedAt" db:"updated_at"`
 }

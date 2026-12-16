@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { Book, BookDetails, ReaderSearchResult, ReadingList } from '../services/api';
 import { trackUsageEvent } from '../services/telemetry';
 import { clampNumber, VALIDATION_LIMITS } from '../lib/validation';
+import { processBookCoverImage } from '../utils/imageProcessor';
 import type { BookItem, BookStatus, NoteType, UserProfileView } from '../types/biblio';
 import { BookCover } from './BookCover';
 
@@ -251,6 +252,7 @@ interface BookDetailModalProps {
     content: string;
     quote?: string;
   }) => Promise<unknown>;
+  onUploadCover?: (bookId: string, file: File) => Promise<Book | null>;
 }
 
 export function BookDetailModal({
@@ -262,6 +264,7 @@ export function BookDetailModal({
   onDeleteBook,
   onStartSession,
   onAddNote,
+  onUploadCover,
 }: BookDetailModalProps) {
   const [details, setDetails] = useState<BookDetails | null>(null);
   const [pageInput, setPageInput] = useState(String(book.currentPage));
@@ -270,9 +273,33 @@ export function BookDetailModal({
   const [reviewText, setReviewText] = useState('');
   const [noteText, setNoteText] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingCover, setUploadingCover] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const commentFocusedRef = useRef(false);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleCoverUpload = async (file: File | null) => {
+    if (!file || !onUploadCover) return;
+    setUploadingCover(true);
+    setError(null);
+    try {
+      const processed = await processBookCoverImage(file);
+      URL.revokeObjectURL(processed.previewUrl);
+      const updated = await onUploadCover(book.id, processed.file);
+      if (updated?.coverUrl) {
+        setDetails((prev) => ({
+          ...(prev ?? { id: book.id, title: book.title, authors: book.authors }),
+          ...updated,
+        }));
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível enviar a capa.');
+    } finally {
+      setUploadingCover(false);
+      if (coverInputRef.current) coverInputRef.current.value = '';
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -351,12 +378,33 @@ export function BookDetailModal({
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3.5 min-w-0">
-            <BookCover
-              title={book.title}
-              author={book.author}
-              coverUrl={details?.coverUrl || book.coverUrl}
-              size="md"
-            />
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <BookCover
+                title={book.title}
+                author={book.author}
+                coverUrl={details?.coverUrl || book.coverUrl}
+                size="md"
+              />
+              {onUploadCover && (
+                <>
+                  <input
+                    ref={coverInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleCoverUpload(e.target.files?.[0] ?? null)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={uploadingCover}
+                    onClick={() => coverInputRef.current?.click()}
+                    className="text-[11px] font-semibold text-light-primary dark:text-dark-primary hover:underline disabled:opacity-50"
+                  >
+                    {uploadingCover ? 'Enviando...' : 'Alterar capa'}
+                  </button>
+                </>
+              )}
+            </div>
             <div className="min-w-0">
               <h2 id="book-detail-title" className="font-headline text-[22px] leading-tight font-semibold">
                 {book.title}

@@ -4,9 +4,11 @@ import {
   addBookToList,
   addNoteComment,
   clearToken,
+  createBugReport,
   createNote,
   createReadingList,
   createReadingLog,
+  deleteMyBugReport,
   deleteNote,
   deleteNoteImage,
   followUser,
@@ -19,6 +21,7 @@ import {
   getMyLists,
   getPopularBooks,
   getProfile,
+  getPublicUserProfile,
   getReceivedRecommendations,
   getReviewFeed,
   getUserAnnualChallenge,
@@ -29,6 +32,7 @@ import {
   hasToken,
   likeLog,
   likeNote,
+  listMyBugReports,
   listNoteComments,
   listNotes,
   logout,
@@ -47,14 +51,22 @@ import {
   updateRecommendationStatus,
   updateShelf,
   updateUserProfile,
+  uploadBookCover,
+  uploadBugReportScreenshot,
   uploadNoteImage,
+  uploadUserMedia,
   type AnnualChallenge,
   type Book,
   type BookDetails,
+  type BugCategory,
+  type BugReport,
+  type BugSeverity,
   type FeedItem,
   type NoteComment,
+  type PublicProfileResponse,
   type ReaderSearchResult,
   type ReceivedRecommendation,
+  type SocialUser,
   type ReadingList,
   type ReadingLog,
   type ReadingNote as ApiReadingNote,
@@ -226,6 +238,7 @@ export function useBiblioStore(authActionToken: string) {
   const [challenge, setChallenge] = useState<AnnualChallenge | null>(null);
   const [goals, setGoals] = useState<ApiReadingGoal[]>([]);
   const [receivedRecommendations, setReceivedRecommendations] = useState<ReceivedRecommendation[]>([]);
+  const [myBugReports, setMyBugReports] = useState<BugReport[]>([]);
   const [bookMap, setBookMap] = useState<Record<string, BookDetails>>({});
   const bookMapRef = useRef<Record<string, BookDetails>>({});
 
@@ -561,6 +574,17 @@ export function useBiblioStore(authActionToken: string) {
       email: activeUser?.email || '',
       bio: activeUser?.bio || '',
       location: activeUser?.location || '',
+      avatarUrl: activeUser?.avatarUrl ?? null,
+      bannerUrl: activeUser?.bannerUrl ?? null,
+      accentColor: activeUser?.accentColor || '#163A28',
+      favoriteGenres: asArray(activeUser?.favoriteGenres),
+      pinnedBookIds: asArray(
+        activeUser?.pinnedBookIds?.length ? activeUser.pinnedBookIds : activeUser?.top4BookIds,
+      ),
+      isPublic: activeUser?.isPublic ?? true,
+      showActivity: activeUser?.showActivity ?? true,
+      showNotes: activeUser?.showNotes ?? true,
+      showAnnualGoal: activeUser?.showAnnualGoal ?? challenge?.isPublic ?? true,
       annualGoal: challenge?.targetBooks || annualGoalEntry?.targetBooks || 24,
       annualGoalYear: challenge?.year || currentYear,
       annualGoalPublic: challenge?.isPublic ?? true,
@@ -692,6 +716,23 @@ export function useBiblioStore(authActionToken: string) {
       }
     },
     [mergeBooksIntoCache],
+  );
+
+  const updateBookCover = useCallback(
+    async (bookId: string, file: File): Promise<Book | null> => {
+      if (!user) return null;
+      setApiError(null);
+      const updated = await uploadBookCover(bookId, file);
+      if (updated?.id) {
+        mergeBooksIntoCache([updated]);
+        setPopularBooks((prev) =>
+          prev.map((b) => (b.id === updated.id ? { ...b, coverUrl: updated.coverUrl } : b)),
+        );
+        setActionNotice('Capa do livro atualizada!');
+      }
+      return updated;
+    },
+    [mergeBooksIntoCache, user],
   );
 
   const ensureReadingSession = useCallback(
@@ -1466,36 +1507,87 @@ export function useBiblioStore(authActionToken: string) {
   );
 
   const saveUserProfile = useCallback(
-    async (updates: { displayName: string; bio: string; location: string }) => {
+    async (updates: {
+      displayName?: string;
+      bio?: string;
+      location?: string;
+      avatarUrl?: string | null;
+      bannerUrl?: string | null;
+      accentColor?: string;
+      favoriteGenres?: string[];
+      pinnedBookIds?: string[];
+      isPublic?: boolean;
+      showActivity?: boolean;
+      showNotes?: boolean;
+      showAnnualGoal?: boolean;
+    }) => {
       if (!user) return;
       setApiError(null);
+      const current = profileDetail ?? user;
       const cleanName =
-        sanitizeString(updates.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX) || user.username;
-      const cleanBio = sanitizeString(updates.bio, VALIDATION_LIMITS.BIO_MAX);
-      const cleanLocation = sanitizeString(updates.location, VALIDATION_LIMITS.LOCATION_MAX);
+        updates.displayName !== undefined
+          ? sanitizeString(updates.displayName, VALIDATION_LIMITS.DISPLAY_NAME_MAX) || user.username
+          : current.displayName || user.username;
+      const cleanBio =
+        updates.bio !== undefined
+          ? sanitizeString(updates.bio, VALIDATION_LIMITS.BIO_MAX)
+          : current.bio || '';
+      const cleanLocation =
+        updates.location !== undefined
+          ? sanitizeString(updates.location, VALIDATION_LIMITS.LOCATION_MAX)
+          : current.location || '';
+      const nextAvatarUrl =
+        updates.avatarUrl !== undefined ? updates.avatarUrl : (current.avatarUrl ?? null);
+      const nextBannerUrl =
+        updates.bannerUrl !== undefined ? updates.bannerUrl : (current.bannerUrl ?? null);
+      const nextAccentColor = updates.accentColor ?? current.accentColor ?? '#163A28';
+      const nextFavoriteGenres =
+        updates.favoriteGenres !== undefined
+          ? updates.favoriteGenres.slice(0, 5)
+          : asArray(current.favoriteGenres);
+      const nextPinnedBookIds =
+        updates.pinnedBookIds !== undefined
+          ? updates.pinnedBookIds.slice(0, 4)
+          : asArray(current.pinnedBookIds?.length ? current.pinnedBookIds : current.top4BookIds);
+      const nextIsPublic = updates.isPublic ?? current.isPublic ?? true;
+      const nextShowActivity = updates.showActivity ?? current.showActivity ?? true;
+      const nextShowNotes = updates.showNotes ?? current.showNotes ?? true;
+      const nextShowAnnualGoal = updates.showAnnualGoal ?? current.showAnnualGoal ?? true;
 
-      await updateUserProfile({
+      const updatedFromApi = await updateUserProfile({
         displayName: cleanName,
         bio: cleanBio || null,
+        avatarUrl: nextAvatarUrl,
+        bannerUrl: nextBannerUrl,
+        accentColor: nextAccentColor,
         location: cleanLocation || null,
+        favoriteGenres: nextFavoriteGenres,
+        pinnedBookIds: nextPinnedBookIds,
+        isPublic: nextIsPublic,
+        showActivity: nextShowActivity,
+        showNotes: nextShowNotes,
+        showAnnualGoal: nextShowAnnualGoal,
       });
 
-      setProfileDetail((prev) => ({
-        ...(prev ?? user),
+      const mergedPatch: Partial<User> = {
+        ...(updatedFromApi ?? {}),
         displayName: cleanName,
         bio: cleanBio || null,
+        avatarUrl: nextAvatarUrl,
+        bannerUrl: nextBannerUrl,
+        accentColor: nextAccentColor,
         location: cleanLocation || null,
-      }));
-      setUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              displayName: cleanName,
-              bio: cleanBio || null,
-              location: cleanLocation || null,
-            }
-          : prev,
-      );
+        favoriteGenres: nextFavoriteGenres,
+        pinnedBookIds: nextPinnedBookIds,
+        top4BookIds: nextPinnedBookIds,
+        isPublic: nextIsPublic,
+        showActivity: nextShowActivity,
+        showNotes: nextShowNotes,
+        showAnnualGoal: nextShowAnnualGoal,
+      };
+
+      setProfileDetail((prev) => ({ ...(prev ?? user), ...mergedPatch }));
+      setUser((prev) => (prev ? { ...prev, ...mergedPatch } : prev));
 
       trackUsageEvent({
         event_name: 'profile_updated',
@@ -1503,7 +1595,40 @@ export function useBiblioStore(authActionToken: string) {
         user_id: user.id,
       });
     },
+    [profileDetail, user],
+  );
+
+  const uploadProfileMedia = useCallback(
+    async (kind: 'avatar' | 'banner', file: File): Promise<string | null> => {
+      if (!user) return null;
+      setApiError(null);
+      const res = await uploadUserMedia(kind, file);
+      const fieldPatch: Partial<User> =
+        kind === 'avatar' ? { avatarUrl: res.url } : { bannerUrl: res.url };
+      setProfileDetail((prev) => ({ ...(prev ?? user), ...fieldPatch }));
+      setUser((prev) => (prev ? { ...prev, ...fieldPatch } : prev));
+      setActionNotice(kind === 'avatar' ? 'Avatar atualizado!' : 'Banner atualizado!');
+      return res.url;
+    },
     [user],
+  );
+
+  const fetchPublicProfile = useCallback(
+    async (username: string): Promise<PublicProfileResponse> => {
+      return getPublicUserProfile(username);
+    },
+    [],
+  );
+
+  const loadConnectionsForUser = useCallback(
+    async (userIdOrUsername: string, kind: 'followers' | 'following'): Promise<SocialUser[]> => {
+      return asArray(
+        kind === 'followers'
+          ? await getUserFollowers(userIdOrUsername)
+          : await getUserFollowing(userIdOrUsername),
+      );
+    },
+    [],
   );
 
   const changeFeedMode = useCallback(
@@ -1690,10 +1815,11 @@ export function useBiblioStore(authActionToken: string) {
     [user],
   );
 
-  // Fetch pending recommendations whenever user logs in
+  // Fetch pending recommendations & user's bug reports whenever user logs in
   useEffect(() => {
     if (!user) {
       setReceivedRecommendations([]);
+      setMyBugReports([]);
       return;
     }
     let active = true;
@@ -1702,10 +1828,74 @@ export function useBiblioStore(authActionToken: string) {
         if (active) setReceivedRecommendations(asArray(items));
       })
       .catch(() => undefined);
+    void listMyBugReports(20)
+      .then((items) => {
+        if (active) setMyBugReports(asArray(items));
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [user]);
+
+  const submitBugReport = useCallback(
+    async (input: {
+      title: string;
+      description: string;
+      category: BugCategory;
+      severity: BugSeverity;
+      pageUrl?: string;
+      screenName?: string;
+      stepsToReproduce?: string;
+      clientMetadata?: Record<string, unknown>;
+      screenshotFile?: File | null;
+    }): Promise<BugReport | null> => {
+      if (!user) return null;
+      setApiError(null);
+      let created = await createBugReport({
+        title: input.title.trim(),
+        description: input.description.trim(),
+        category: input.category,
+        severity: input.severity,
+        pageUrl: input.pageUrl,
+        screenName: input.screenName,
+        stepsToReproduce: input.stepsToReproduce?.trim() || undefined,
+        clientMetadata: input.clientMetadata,
+      });
+
+      if (input.screenshotFile) {
+        created = await uploadBugReportScreenshot(created.id, input.screenshotFile).catch(
+          () => created,
+        );
+      }
+
+      setMyBugReports((prev) => [created, ...prev]);
+      setActionNotice('Bug reportado com sucesso! Obrigado por ajudar a melhorar o Biblio-Talk.');
+      trackUsageEvent({
+        event_name: 'bug_report_submitted',
+        screen: input.screenName || 'app',
+        user_id: user.id,
+        metadata: {
+          report_id: created.id,
+          category: created.category,
+          severity: created.severity,
+          has_screenshot: Boolean(created.screenshotUrl),
+        },
+      });
+      return created;
+    },
+    [user],
+  );
+
+  const removeMyBugReport = useCallback(
+    async (reportId: string) => {
+      if (!user) return;
+      await deleteMyBugReport(reportId);
+      setMyBugReports((prev) => prev.filter((r) => r.id !== reportId));
+      setActionNotice('Reporte de bug removido.');
+    },
+    [user],
+  );
 
   const sendBookRecommendation = useCallback(
     async (bookId: string, recipientIds: string[], message?: string) => {
@@ -1771,6 +1961,7 @@ export function useBiblioStore(authActionToken: string) {
     refreshLibraryData,
     searchCatalog,
     loadBookDetails,
+    updateBookCover,
     addBookToShelf,
     updateBookProgress,
     removeBookFromShelf,
@@ -1783,6 +1974,9 @@ export function useBiblioStore(authActionToken: string) {
     submitReadingLog,
     updateGoals,
     saveUserProfile,
+    uploadProfileMedia,
+    fetchPublicProfile,
+    loadConnectionsForUser,
     loadFeed,
     changeFeedMode,
     toggleLikeFeedItem,
@@ -1797,5 +1991,8 @@ export function useBiblioStore(authActionToken: string) {
     receivedRecommendations,
     sendBookRecommendation,
     respondBookRecommendation,
+    myBugReports,
+    submitBugReport,
+    removeMyBugReport,
   };
 }

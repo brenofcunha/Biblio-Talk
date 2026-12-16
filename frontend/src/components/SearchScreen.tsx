@@ -3,6 +3,7 @@ import type { ReaderSearchResult } from '../services/api';
 import { trackUsageEvent } from '../services/telemetry';
 import type { BookItem, BookStatus, SearchScope } from '../types/biblio';
 import { BookCover } from './BookCover';
+import { UserAvatar } from './UserAvatar';
 
 interface SearchScreenProps {
   userId: string | null;
@@ -16,6 +17,7 @@ interface SearchScreenProps {
   onAddToShelf: (book: BookItem, status: BookStatus) => Promise<void>;
   onSelectBook: (book: BookItem) => void;
   onRecommendBook?: (book: BookItem) => void;
+  onOpenUserProfile: (username: string) => void;
   onOpenLogModal: () => void;
 }
 
@@ -31,6 +33,7 @@ export function SearchScreen({
   onAddToShelf,
   onSelectBook,
   onRecommendBook,
+  onOpenUserProfile,
   onOpenLogModal,
 }: SearchScreenProps) {
   const [queryText, setQueryText] = useState('');
@@ -307,32 +310,28 @@ export function SearchScreen({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {readers.map((reader) => {
                 const busy = followingBusyId === reader.id;
-                const initial = (reader.displayName || reader.username || 'L')
-                  .slice(0, 1)
-                  .toUpperCase();
                 return (
                   <article
                     key={reader.id}
                     className="p-4 rounded-xl bg-light-surface-container-low dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant flex flex-col justify-between gap-3"
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-3 min-w-0">
-                        {reader.avatarUrl ? (
-                          <img
-                            src={reader.avatarUrl}
-                            alt={`Avatar de ${reader.displayName}`}
-                            className="w-11 h-11 rounded-full object-cover shrink-0 border border-light-outline-variant dark:border-dark-outline-variant"
-                          />
-                        ) : (
-                          <div className="w-11 h-11 rounded-full shrink-0 bg-light-secondary-container dark:bg-dark-secondary-container text-light-on-secondary-container dark:text-dark-on-secondary-container font-headline font-semibold text-[18px] flex items-center justify-center">
-                            {initial}
-                          </div>
-                        )}
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserProfile(reader.username)}
+                        className="flex items-start gap-3 min-w-0 text-left group"
+                      >
+                        <UserAvatar
+                          name={reader.displayName || reader.username}
+                          avatarUrl={reader.avatarUrl}
+                          accentColor={reader.accentColor}
+                          size="md"
+                        />
                         <div className="min-w-0">
-                          <h3 className="font-title text-[15px] font-semibold truncate">
+                          <h3 className="font-title text-[15px] font-semibold truncate group-hover:text-light-primary dark:group-hover:text-dark-primary transition-colors">
                             {reader.displayName}
                           </h3>
-                          <p className="font-mono text-[12px] text-light-primary dark:text-dark-primary truncate">
+                          <p className="font-mono text-[12px] text-light-primary dark:text-dark-primary truncate group-hover:underline">
                             @{reader.username}
                           </p>
                           {reader.location && (
@@ -341,7 +340,7 @@ export function SearchScreen({
                             </p>
                           )}
                         </div>
-                      </div>
+                      </button>
 
                       <button
                         type="button"

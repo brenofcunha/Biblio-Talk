@@ -19,51 +19,55 @@ type UserRepository struct {
 
 func NewUserRepository(db *pgxpool.Pool) *UserRepository { return &UserRepository{DB: db} }
 
+const userSelectColumns = `id,username,display_name,email,password_hash,bio,avatar_url,banner_url,accent_color,location,
+	favorite_genres,ARRAY(SELECT unnest(pinned_book_ids)::text),ARRAY(SELECT unnest(top_4_book_ids)::text),
+	is_public,show_activity,show_notes,show_annual_goal,created_at`
+
+func scanUserRow(row pgx.Row) (*models.User, error) {
+	u := &models.User{}
+	err := row.Scan(
+		&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash,
+		&u.Bio, &u.AvatarURL, &u.BannerURL, &u.AccentColor, &u.Location,
+		&u.FavoriteGenres, &u.PinnedBookIDs, &u.Top4BookIDs,
+		&u.IsPublic, &u.ShowActivity, &u.ShowNotes, &u.ShowAnnualGoal, &u.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if u.FavoriteGenres == nil {
+		u.FavoriteGenres = []string{}
+	}
+	if u.PinnedBookIDs == nil {
+		u.PinnedBookIDs = []string{}
+	}
+	if u.Top4BookIDs == nil {
+		u.Top4BookIDs = []string{}
+	}
+	if strings.TrimSpace(u.AccentColor) == "" {
+		u.AccentColor = "#163A28"
+	}
+	return u, nil
+}
+
 func (r *UserRepository) Create(ctx context.Context, username, email, passwordHash string) (*models.User, error) {
 	id := uuid.NewString()
-	q := `INSERT INTO users (id,username,email,password_hash) VALUES ($1,$2,$3,$4)
-	RETURNING id,username,display_name,email,password_hash,bio,avatar_url,banner_url,location,
-		ARRAY(SELECT unnest(top_4_book_ids)::text),created_at`
-	u := &models.User{}
-	err := r.DB.QueryRow(ctx, q, id, username, email, passwordHash).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Bio, &u.AvatarURL, &u.BannerURL, &u.Location, &u.Top4BookIDs, &u.CreatedAt)
-	return u, err
+	q := `INSERT INTO users (id,username,email,password_hash) VALUES ($1,$2,$3,$4) RETURNING ` + userSelectColumns
+	return scanUserRow(r.DB.QueryRow(ctx, q, id, username, email, passwordHash))
 }
 
 func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models.User, error) {
-	q := `SELECT id,username,display_name,email,password_hash,bio,avatar_url,banner_url,location,
-		ARRAY(SELECT unnest(top_4_book_ids)::text),created_at FROM users WHERE lower(email)=lower($1)`
-	u := &models.User{}
-	err := r.DB.QueryRow(ctx, q, email).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Bio, &u.AvatarURL, &u.BannerURL, &u.Location, &u.Top4BookIDs, &u.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return u, nil
+	q := `SELECT ` + userSelectColumns + ` FROM users WHERE lower(email)=lower($1)`
+	return scanUserRow(r.DB.QueryRow(ctx, q, email))
 }
 
 func (r *UserRepository) FindByID(ctx context.Context, id string) (*models.User, error) {
-	q := `SELECT id,username,display_name,email,password_hash,bio,avatar_url,banner_url,location,
-		ARRAY(SELECT unnest(top_4_book_ids)::text),created_at FROM users WHERE id=$1`
-	u := &models.User{}
-	err := r.DB.QueryRow(ctx, q, id).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Bio, &u.AvatarURL, &u.BannerURL, &u.Location, &u.Top4BookIDs, &u.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return u, nil
+	q := `SELECT ` + userSelectColumns + ` FROM users WHERE id=$1`
+	return scanUserRow(r.DB.QueryRow(ctx, q, id))
 }
 
 func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*models.User, error) {
-	q := `SELECT id,username,display_name,email,password_hash,bio,avatar_url,banner_url,location,
-		ARRAY(SELECT unnest(top_4_book_ids)::text),created_at FROM users WHERE lower(username)=lower($1)`
-	u := &models.User{}
-	err := r.DB.QueryRow(ctx, q, username).
-		Scan(&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash, &u.Bio, &u.AvatarURL, &u.BannerURL, &u.Location, &u.Top4BookIDs, &u.CreatedAt)
-	if err != nil {
-		return nil, err
-	}
-	return u, nil
+	q := `SELECT ` + userSelectColumns + ` FROM users WHERE lower(username)=lower($1)`
+	return scanUserRow(r.DB.QueryRow(ctx, q, username))
 }
 
 func (r *UserRepository) UpdateMe(ctx context.Context, id string, bio, avatarURL *string, top4 []string) error {
@@ -93,6 +97,95 @@ func (r *UserRepository) UpdateMe(ctx context.Context, id string, bio, avatarURL
 		return pgx.ErrNoRows
 	}
 	return tx.Commit(ctx)
+}
+
+func (r *UserRepository) UpdateProfileFull(ctx context.Context, userID string, u models.User) error {
+	tx, err := r.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	if len(u.PinnedBookIDs) > 0 {
+		var found int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM books WHERE id::text=ANY($1::text[])`, u.PinnedBookIDs).Scan(&found); err != nil {
+			return err
+		}
+		if found != len(u.PinnedBookIDs) {
+			return pgx.ErrNoRows
+		}
+	}
+
+	profileVis := "private"
+	if u.IsPublic {
+		profileVis = "public"
+	}
+	activityVis := "private"
+	if u.ShowActivity {
+		activityVis = "public"
+	}
+	notesVis := "private"
+	if u.ShowNotes {
+		notesVis = "public"
+	}
+
+	tag, err := tx.Exec(ctx, `
+		UPDATE users
+		SET display_name=$2,
+			bio=$3,
+			avatar_url=$4,
+			banner_url=$5,
+			accent_color=$6,
+			location=$7,
+			favorite_genres=$8::text[],
+			pinned_book_ids=ARRAY(SELECT unnest($9::text[])::uuid),
+			top_4_book_ids=ARRAY(SELECT unnest($9::text[])::uuid),
+			is_public=$10,
+			show_activity=$11,
+			show_notes=$12,
+			show_annual_goal=$13,
+			privacy_settings=jsonb_set(
+				jsonb_set(
+					jsonb_set(
+						jsonb_set(COALESCE(privacy_settings, '{}'::jsonb), '{profile}', to_jsonb($14::text)),
+						'{diary}', to_jsonb($15::text)
+					),
+					'{progress}', to_jsonb($15::text)
+				),
+				'{notes}', to_jsonb($16::text)
+			)
+		WHERE id=$1
+	`, userID, u.DisplayName, u.Bio, u.AvatarURL, u.BannerURL, u.AccentColor, u.Location,
+		u.FavoriteGenres, u.PinnedBookIDs, u.IsPublic, u.ShowActivity, u.ShowNotes, u.ShowAnnualGoal,
+		profileVis, activityVis, notesVis)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+
+	// Keep current-year annual_challenges.is_public aligned when a row exists
+	_, _ = tx.Exec(ctx, `UPDATE annual_challenges SET is_public=$2, updated_at=now() WHERE user_id=$1 AND year=$3`, userID, u.ShowAnnualGoal, time.Now().Year())
+
+	return tx.Commit(ctx)
+}
+
+func (r *UserRepository) UpdateUserMediaURL(ctx context.Context, userID, kind, url string) error {
+	var q string
+	if kind == "banner" {
+		q = `UPDATE users SET banner_url=$2 WHERE id=$1`
+	} else {
+		q = `UPDATE users SET avatar_url=$2 WHERE id=$1`
+	}
+	tag, err := r.DB.Exec(ctx, q, userID, url)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (r *UserRepository) UpdateProfile(ctx context.Context, userID, displayName string, bio, avatarURL, bannerURL, location *string) error {
@@ -375,7 +468,13 @@ func (r *UserRepository) Unfollow(ctx context.Context, followerID, followingID s
 }
 
 func (r *UserRepository) ListFollowers(ctx context.Context, userID string) ([]map[string]interface{}, error) {
-	q := `SELECT u.id, u.username, s.created_at FROM social s JOIN users u ON u.id=s.follower_id WHERE s.following_id=$1 ORDER BY s.created_at DESC`
+	q := `
+		SELECT u.id, u.username, COALESCE(NULLIF(trim(u.display_name), ''), u.username), u.avatar_url, COALESCE(u.accent_color, '#163A28'), s.created_at
+		FROM social s
+		JOIN users u ON u.id=s.follower_id
+		WHERE s.following_id=$1
+		ORDER BY s.created_at DESC
+	`
 	rows, err := r.DB.Query(ctx, q, userID)
 	if err != nil {
 		return nil, err
@@ -383,18 +482,28 @@ func (r *UserRepository) ListFollowers(ctx context.Context, userID string) ([]ma
 	defer rows.Close()
 	out := []map[string]interface{}{}
 	for rows.Next() {
-		var id, username string
+		var id, username, displayName, accentColor string
+		var avatarURL *string
 		var followedAt time.Time
-		if err := rows.Scan(&id, &username, &followedAt); err != nil {
+		if err := rows.Scan(&id, &username, &displayName, &avatarURL, &accentColor, &followedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]interface{}{"id": id, "username": username, "followedAt": followedAt})
+		out = append(out, map[string]interface{}{
+			"id": id, "username": username, "displayName": displayName,
+			"avatarUrl": avatarURL, "accentColor": accentColor, "followedAt": followedAt,
+		})
 	}
 	return out, rows.Err()
 }
 
 func (r *UserRepository) ListFollowing(ctx context.Context, userID string) ([]map[string]interface{}, error) {
-	q := `SELECT u.id, u.username, s.created_at FROM social s JOIN users u ON u.id=s.following_id WHERE s.follower_id=$1 ORDER BY s.created_at DESC`
+	q := `
+		SELECT u.id, u.username, COALESCE(NULLIF(trim(u.display_name), ''), u.username), u.avatar_url, COALESCE(u.accent_color, '#163A28'), s.created_at
+		FROM social s
+		JOIN users u ON u.id=s.following_id
+		WHERE s.follower_id=$1
+		ORDER BY s.created_at DESC
+	`
 	rows, err := r.DB.Query(ctx, q, userID)
 	if err != nil {
 		return nil, err
@@ -402,14 +511,27 @@ func (r *UserRepository) ListFollowing(ctx context.Context, userID string) ([]ma
 	defer rows.Close()
 	out := []map[string]interface{}{}
 	for rows.Next() {
-		var id, username string
+		var id, username, displayName, accentColor string
+		var avatarURL *string
 		var followedAt time.Time
-		if err := rows.Scan(&id, &username, &followedAt); err != nil {
+		if err := rows.Scan(&id, &username, &displayName, &avatarURL, &accentColor, &followedAt); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]interface{}{"id": id, "username": username, "followedAt": followedAt})
+		out = append(out, map[string]interface{}{
+			"id": id, "username": username, "displayName": displayName,
+			"avatarUrl": avatarURL, "accentColor": accentColor, "followedAt": followedAt,
+		})
 	}
 	return out, rows.Err()
+}
+
+func (r *UserRepository) IsFollowing(ctx context.Context, followerID, followingID string) (bool, error) {
+	if followerID == "" || followingID == "" || followerID == followingID {
+		return false, nil
+	}
+	var exists bool
+	err := r.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM social WHERE follower_id=$1 AND following_id=$2)`, followerID, followingID).Scan(&exists)
+	return exists, err
 }
 
 func (r *UserRepository) GetFollowCounts(ctx context.Context, userID string) (int, int, error) {
@@ -422,6 +544,176 @@ func (r *UserRepository) GetFollowCounts(ctx context.Context, userID string) (in
 	return followers, following, err
 }
 
+func (r *UserRepository) CountProfileMetrics(ctx context.Context, userID string) (int, int, error) {
+	var booksRead, publicNotes int
+	err := r.DB.QueryRow(ctx, `
+		SELECT
+			(SELECT count(*)::int FROM shelves WHERE user_id=$1 AND status='read'),
+			(SELECT count(*)::int FROM private_notes WHERE user_id=$1 AND visibility IN ('public', 'followers'))
+	`, userID).Scan(&booksRead, &publicNotes)
+	return booksRead, publicNotes, err
+}
+
+func (r *UserRepository) ListBooksByIDsOrdered(ctx context.Context, bookIDs []string) ([]models.Book, error) {
+	if len(bookIDs) == 0 {
+		return []models.Book{}, nil
+	}
+	rows, err := r.DB.Query(ctx, `
+		SELECT b.id,b.external_api_id,b.title,b.authors,b.description,b.isbn,b.isbn_13,b.publisher,
+			b.publish_year,b.page_count,b.cover_url,b.cover_storage_path,b.cover_source,b.genres,b.created_at
+		FROM unnest($1::text[]) WITH ORDINALITY AS ord(book_id, pos)
+		JOIN books b ON b.id::text = ord.book_id
+		ORDER BY ord.pos
+	`, bookIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]models.Book, 0, len(bookIDs))
+	for rows.Next() {
+		var b models.Book
+		if err := rows.Scan(&b.ID, &b.ExternalAPIID, &b.Title, &b.Authors, &b.Description, &b.ISBN, &b.ISBN13, &b.Publisher, &b.PublishYear, &b.PageCount, &b.CoverURL, &b.CoverStoragePath, &b.CoverSource, &b.Genres, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (r *UserRepository) ListUserShelfBooks(ctx context.Context, userID string, limit int) ([]map[string]interface{}, error) {
+	rows, err := r.DB.Query(ctx, `
+		SELECT
+			b.id, b.title, b.authors, b.cover_url, b.page_count, b.publish_year, b.genres,
+			sh.status, sh.updated_at,
+			COALESCE(rs.current_page, 0), COALESCE(rs.total_pages, b.page_count, 200)
+		FROM shelves sh
+		JOIN books b ON b.id = sh.book_id
+		LEFT JOIN LATERAL (
+			SELECT current_page, total_pages
+			FROM reading_sessions
+			WHERE user_id = sh.user_id AND book_id = sh.book_id
+			ORDER BY updated_at DESC
+			LIMIT 1
+		) rs ON true
+		WHERE sh.user_id = $1
+		ORDER BY sh.updated_at DESC
+		LIMIT $2
+	`, userID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]interface{}{}
+	for rows.Next() {
+		var id, title, status string
+		var authors, genres []string
+		var coverURL *string
+		var pageCount, publishYear *int
+		var updatedAt time.Time
+		var currentPage, totalPages int
+		if err := rows.Scan(&id, &title, &authors, &coverURL, &pageCount, &publishYear, &genres, &status, &updatedAt, &currentPage, &totalPages); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]interface{}{
+			"id": id, "title": title, "authors": authors, "coverUrl": coverURL,
+			"pageCount": pageCount, "publishYear": publishYear, "genres": genres,
+			"status": status, "updatedAt": updatedAt,
+			"currentPage": currentPage, "totalPages": totalPages,
+		})
+	}
+	return out, rows.Err()
+}
+
+func (r *UserRepository) ListCommonShelfBooks(ctx context.Context, viewerID, targetUserID string, limit int) ([]models.Book, error) {
+	if viewerID == "" || targetUserID == "" || viewerID == targetUserID {
+		return []models.Book{}, nil
+	}
+	rows, err := r.DB.Query(ctx, `
+		SELECT b.id,b.external_api_id,b.title,b.authors,b.description,b.isbn,b.isbn_13,b.publisher,
+			b.publish_year,b.page_count,b.cover_url,b.cover_storage_path,b.cover_source,b.genres,b.created_at
+		FROM shelves s1
+		JOIN shelves s2 ON s2.book_id = s1.book_id AND s2.user_id = $2
+		JOIN books b ON b.id = s1.book_id
+		WHERE s1.user_id = $1
+		ORDER BY s2.updated_at DESC
+		LIMIT $3
+	`, viewerID, targetUserID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Book{}
+	for rows.Next() {
+		var b models.Book
+		if err := rows.Scan(&b.ID, &b.ExternalAPIID, &b.Title, &b.Authors, &b.Description, &b.ISBN, &b.ISBN13, &b.Publisher, &b.PublishYear, &b.PageCount, &b.CoverURL, &b.CoverStoragePath, &b.CoverSource, &b.Genres, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func (r *UserRepository) ListVisibleUserNotes(ctx context.Context, targetUserID string, includeFollowersOnly bool, limit int) ([]map[string]interface{}, error) {
+	rows, err := r.DB.Query(ctx, `
+		SELECT
+			n.id, n.book_id, COALESCE(b.title, 'Nota avulsa'), COALESCE(b.authors, '{}'::text[]), b.cover_url,
+			n.note_type, n.page_number, n.image_url, n.visibility, n.share_slug, n.content,
+			COALESCE(n.published_at, n.created_at) AS created_at,
+			(SELECT count(*)::int FROM note_likes nl WHERE nl.note_id = n.id) AS likes_count,
+			(SELECT count(*)::int FROM note_comments nc WHERE nc.note_id = n.id) AS comments_count
+		FROM private_notes n
+		LEFT JOIN reading_sessions rs ON rs.id = n.reading_session_id
+		LEFT JOIN books b ON b.id = COALESCE(n.book_id, rs.book_id)
+		WHERE n.user_id = $1
+		  AND (n.visibility = 'public' OR ($2 = true AND n.visibility = 'followers'))
+		ORDER BY COALESCE(n.published_at, n.created_at) DESC
+		LIMIT $3
+	`, targetUserID, includeFollowersOnly, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]interface{}{}
+	for rows.Next() {
+		var id, bookTitle, noteType, visibility, content string
+		var bookID, coverURL, imageURL, shareSlug *string
+		var authors []string
+		var pageNumber *int
+		var createdAt time.Time
+		var likesCount, commentsCount int
+		if err := rows.Scan(&id, &bookID, &bookTitle, &authors, &coverURL, &noteType, &pageNumber, &imageURL, &visibility, &shareSlug, &content, &createdAt, &likesCount, &commentsCount); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]interface{}{
+			"id": id, "bookId": bookID, "bookTitle": bookTitle, "bookAuthors": authors, "bookCoverUrl": coverURL,
+			"noteType": noteType, "pageNumber": pageNumber, "imageUrl": imageURL,
+			"visibility": visibility, "shareSlug": shareSlug, "content": content,
+			"createdAt": createdAt, "likesCount": likesCount, "commentsCount": commentsCount,
+		})
+	}
+	return out, rows.Err()
+}
+
+func (r *UserRepository) GetUserAnnualChallengeRaw(ctx context.Context, userID string, year int) (*models.AnnualChallenge, error) {
+	var c models.AnnualChallenge
+	err := r.DB.QueryRow(ctx, `
+		SELECT ac.year, ac.target_books, ac.is_public, count(l.id)::int
+		FROM annual_challenges ac
+		LEFT JOIN logs l ON l.user_id = ac.user_id
+			AND COALESCE(l.read_date::date, l.created_at::date) >= make_date(ac.year,1,1)
+			AND COALESCE(l.read_date::date, l.created_at::date) < make_date(ac.year+1,1,1)
+		WHERE ac.user_id = $1 AND ac.year = $2
+		GROUP BY ac.year, ac.target_books, ac.is_public
+	`, userID, year).Scan(&c.Year, &c.TargetBooks, &c.IsPublic, &c.BooksRead)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string, limit int) ([]map[string]interface{}, error) {
 	clean := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(query), "@"))
 	pattern := "%" + clean + "%"
@@ -432,7 +724,9 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 			COALESCE(NULLIF(trim(u.display_name), ''), u.username) AS display_name,
 			u.bio,
 			u.avatar_url,
+			COALESCE(u.accent_color, '#163A28') AS accent_color,
 			u.location,
+			u.is_public,
 			(SELECT count(*)::int FROM shelves sh WHERE sh.user_id = u.id AND sh.status = 'read') AS books_read_count,
 			(SELECT count(*)::int FROM social s WHERE s.following_id = u.id) AS followers_count,
 			CASE
@@ -440,8 +734,7 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 				ELSE false
 			END AS is_following
 		FROM users u
-		WHERE COALESCE(u.privacy_settings->>'profile', 'public') = 'public'
-		  AND ($1 = '' OR u.id::text <> $1)
+		WHERE ($1 = '' OR u.id::text <> $1)
 		  AND (
 			$2 = ''
 			OR u.username ILIKE $3
@@ -461,11 +754,12 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 
 	out := []map[string]interface{}{}
 	for rows.Next() {
-		var id, username, displayName string
+		var id, username, displayName, accentColor string
 		var bio, avatarURL, location *string
+		var isPublic bool
 		var booksRead, followers int
 		var isFollowing bool
-		if err := rows.Scan(&id, &username, &displayName, &bio, &avatarURL, &location, &booksRead, &followers, &isFollowing); err != nil {
+		if err := rows.Scan(&id, &username, &displayName, &bio, &avatarURL, &accentColor, &location, &isPublic, &booksRead, &followers, &isFollowing); err != nil {
 			return nil, err
 		}
 		out = append(out, map[string]interface{}{
@@ -474,7 +768,9 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 			"displayName":    displayName,
 			"bio":            bio,
 			"avatarUrl":      avatarURL,
+			"accentColor":    accentColor,
 			"location":       location,
+			"isPublic":       isPublic,
 			"booksReadCount": booksRead,
 			"followersCount": followers,
 			"isFollowing":    isFollowing,

@@ -28,8 +28,10 @@ type Config struct {
 	RefreshCookieSecure    bool
 	SupabaseURL            string
 	SupabaseServiceRoleKey string
-	SupabaseCoversBucket   string
-	SupabaseNotesBucket    string
+	SupabaseCoversBucket    string
+	SupabaseNotesBucket     string
+	SupabaseUserMediaBucket string
+	PublicBaseURL           string
 }
 
 func Load() Config {
@@ -71,8 +73,10 @@ func Load() Config {
 		RefreshCookieSecure:    getOrDefault("REFRESH_COOKIE_SECURE", "false") == "true",
 		SupabaseURL:            os.Getenv("SUPABASE_URL"),
 		SupabaseServiceRoleKey: os.Getenv("SUPABASE_SERVICE_ROLE_KEY"),
-		SupabaseCoversBucket:   getOrDefault("SUPABASE_STORAGE_COVERS_BUCKET", "book-covers"),
-		SupabaseNotesBucket:    getOrDefault("SUPABASE_STORAGE_NOTES_BUCKET", "note-attachments"),
+		SupabaseCoversBucket:    getOrDefault("SUPABASE_STORAGE_COVERS_BUCKET", "book-covers"),
+		SupabaseNotesBucket:     getOrDefault("SUPABASE_STORAGE_NOTES_BUCKET", "note-attachments"),
+		SupabaseUserMediaBucket: getOrDefault("SUPABASE_STORAGE_USER_MEDIA_BUCKET", "user-media"),
+		PublicBaseURL:           getOrDefault("PUBLIC_API_URL", "http://localhost:"+getOrDefault("PORT", "3000")),
 	}
 }
 

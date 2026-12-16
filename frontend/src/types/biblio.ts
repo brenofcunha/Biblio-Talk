@@ -23,6 +23,15 @@ export interface UserProfileView {
   email: string;
   bio: string;
   location: string;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  accentColor: string;
+  favoriteGenres: string[];
+  pinnedBookIds: string[];
+  isPublic: boolean;
+  showActivity: boolean;
+  showNotes: boolean;
+  showAnnualGoal: boolean;
   annualGoal: number;
   annualGoalYear: number;
   annualGoalPublic: boolean;

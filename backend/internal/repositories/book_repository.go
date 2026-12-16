@@ -94,6 +94,31 @@ func (r *BookRepository) GetByID(ctx context.Context, id string) (*models.Book, 
 	return b, nil
 }
 
+func (r *BookRepository) ListBooksNeedingCoverHeal(ctx context.Context, limit int) ([]models.Book, error) {
+	rows, err := r.DB.Query(ctx, `
+		SELECT id,external_api_id,title,authors,description,isbn,isbn_13,publisher,publish_year,page_count,cover_url,cover_storage_path,cover_source,genres,created_at
+		FROM books
+		WHERE cover_url IS NULL
+		   OR trim(cover_url) = ''
+		   OR cover_storage_path IS NULL
+		ORDER BY created_at DESC
+		LIMIT $1
+	`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Book{}
+	for rows.Next() {
+		var b models.Book
+		if err := rows.Scan(&b.ID, &b.ExternalAPIID, &b.Title, &b.Authors, &b.Description, &b.ISBN, &b.ISBN13, &b.Publisher, &b.PublishYear, &b.PageCount, &b.CoverURL, &b.CoverStoragePath, &b.CoverSource, &b.Genres, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 func (r *BookRepository) GetBookDetail(ctx context.Context, id string) (map[string]interface{}, error) {
 	book, err := r.GetByID(ctx, id)
 	if err != nil {

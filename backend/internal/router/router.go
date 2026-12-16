@@ -19,6 +19,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	app.Use(cors.New(cors.Config{AllowOrigins: cfg.AllowedOrigin, AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Request-Id", AllowCredentials: true}))
 
 	app.Get("/healthz", h.Healthz)
+	app.Static("/uploads", "./uploads")
 	v1 := app.Group("/api/v1")
 	auth := v1.Group("/auth")
 	auth.Use(limiter.New(limiter.Config{Max: 20, Expiration: time.Minute}))
@@ -41,6 +42,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	users.Get("/me", authRequired, h.Me)
 	users.Put("/me", authRequired, h.UpdateMe)
 	users.Put("/me/profile", authRequired, h.UpdateProfile)
+	users.Post("/me/media", authRequired, h.UploadUserMedia)
 	users.Put("/me/privacy", authRequired, h.UpdatePrivacy)
 	users.Get("/me/data-export", authRequired, h.ExportMyData)
 	users.Delete("/me", authRequired, h.DeleteMe)
@@ -60,11 +62,11 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	users.Get("/:username/logs", h.UserLogs)
 	users.Get("/:username/shelf", h.UserShelf)
 	users.Get("/:username/stats", h.UserStats)
-	users.Get("/:username", h.PublicProfile)
+	users.Get("/:username", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.PublicProfile)
 	users.Post("/:id/follow", authRequired, h.Follow)
 	users.Delete("/:id/follow", authRequired, h.Unfollow)
-	users.Get("/:id/followers", h.Followers)
-	users.Get("/:id/following", h.Following)
+	users.Get("/:id/followers", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.Followers)
+	users.Get("/:id/following", middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession), h.Following)
 
 	books := v1.Group("/books")
 	books.Get("/search", h.SearchBooks)
@@ -151,6 +153,12 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	recommendations.Get("/received", h.ListReceivedRecommendations)
 	recommendations.Get("/sent", h.ListSentRecommendations)
 	recommendations.Patch("/:id", h.UpdateRecommendationStatus)
+
+	bugReports := v1.Group("/bug-reports", authRequired)
+	bugReports.Post("/", h.CreateBugReport)
+	bugReports.Get("/me", h.ListMyBugReports)
+	bugReports.Post("/:id/screenshot", h.UploadBugReportScreenshot)
+	bugReports.Delete("/:id", h.DeleteMyBugReport)
 
 	return app
 }
