@@ -1,6 +1,8 @@
 const RAW_API_URL = (import.meta.env.VITE_API_URL ?? '').trim()
 const API_URL = RAW_API_URL.replace(/\/+$/, '')
 const TOKEN_KEY = 'biblio-talk-token'
+const SESSION_HINT_KEY = 'biblio-talk-has-session'
+const TOKEN_EXPIRY_SKEW_MS = 30_000
 
 export class ApiError extends Error {
   readonly status: number
@@ -284,7 +286,28 @@ type APIResponse<T> = {
 export type AuthResult = { user: User; token: string }
 export type RegistrationResult = { user: User; verificationRequired: boolean; emailSent: boolean }
 
-let refreshPromise: Promise<boolean> | null = null
+type RefreshStatus = 'refreshed' | 'unauthorized' | 'transient_error'
+
+let refreshPromise: Promise<RefreshStatus> | null = null
+let sessionExpiredHandler: (() => void) | null = null
+
+export function setSessionExpiredHandler(handler: (() => void) | null) {
+  sessionExpiredHandler = handler
+}
+
+function hasSessionHint(): boolean {
+  return sessionStorage.getItem(SESSION_HINT_KEY) === '1'
+}
+
+function isTokenExpiringSoon(token: string, skewMs = TOKEN_EXPIRY_SKEW_MS): boolean {
+  try {
+    const payload = decodeTokenPayload(token)
+    if (!payload.exp) return false
+    return payload.exp * 1000 <= Date.now() + skewMs
+  } catch {
+    return true
+  }
+}
 
 export function getToken(): string | null {
   const token = sessionStorage.getItem(TOKEN_KEY)
@@ -295,11 +318,12 @@ export function getToken(): string | null {
   try {
     const payload = decodeTokenPayload(token)
     if (payload.exp && payload.exp * 1000 <= Date.now()) {
-      clearToken()
+      // Remove only the expired access token so SESSION_HINT_KEY still triggers proactive refresh.
+      sessionStorage.removeItem(TOKEN_KEY)
       return null
     }
   } catch {
-    clearToken()
+    sessionStorage.removeItem(TOKEN_KEY)
     return null
   }
   return token
@@ -307,10 +331,12 @@ export function getToken(): string | null {
 
 export function saveToken(token: string) {
   sessionStorage.setItem(TOKEN_KEY, token)
+  sessionStorage.setItem(SESSION_HINT_KEY, '1')
 }
 
 export function clearToken() {
   sessionStorage.removeItem(TOKEN_KEY)
+  sessionStorage.removeItem(SESSION_HINT_KEY)
   localStorage.removeItem(TOKEN_KEY)
 }
 
@@ -328,9 +354,9 @@ async function parseJsonSafe<T>(response: Response): Promise<APIResponse<T> | nu
   }
 }
 
-function refreshAccessToken(): Promise<boolean> {
+function refreshAccessToken(): Promise<RefreshStatus> {
   if (!refreshPromise) {
-    refreshPromise = (async () => {
+    refreshPromise = (async (): Promise<RefreshStatus> => {
       try {
         const baseUrl = getApiBaseUrl()
         const response = await fetch(`${baseUrl}/api/v1/auth/refresh`, {
@@ -338,16 +364,24 @@ function refreshAccessToken(): Promise<boolean> {
           credentials: 'include',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         })
-        const body = await parseJsonSafe<AuthResult>(response)
-        if (!response.ok || !body?.success || !body.data?.token) {
+        if (response.status === 401 || response.status === 403) {
           clearToken()
-          return false
+          return 'unauthorized'
+        }
+        if (!response.ok) {
+          // Do not clear a valid session on transient 429/5xx responses.
+          return 'transient_error'
+        }
+        const body = await parseJsonSafe<AuthResult>(response)
+        if (!body?.success || !body.data?.token) {
+          clearToken()
+          return 'unauthorized'
         }
         saveToken(body.data.token)
-        return true
+        return 'refreshed'
       } catch {
-        clearToken()
-        return false
+        // Keep session hint intact on offline/network errors.
+        return 'transient_error'
       } finally {
         refreshPromise = null
       }
@@ -357,7 +391,21 @@ function refreshAccessToken(): Promise<boolean> {
 }
 
 export async function restoreSession() {
-  return getToken() ? true : refreshAccessToken()
+  const token = getToken()
+  if (token && !isTokenExpiringSoon(token)) return true
+  return (await refreshAccessToken()) === 'refreshed'
+}
+
+function expireSessionError(hadSession: boolean): ApiError {
+  clearToken()
+  if (hadSession) {
+    sessionExpiredHandler?.()
+  }
+  return new ApiError(
+    'Sua sessão expirou. Faça login novamente para continuar.',
+    401,
+    'sessionExpired',
+  )
 }
 
 export async function request<T>(path: string, init: RequestInit = {}, retried = false): Promise<T> {
@@ -368,7 +416,30 @@ export async function request<T>(path: string, init: RequestInit = {}, retried =
     headers.set('Content-Type', 'application/json')
   }
 
-  const token = getToken()
+  const isAuthEntry = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/refresh'].includes(path)
+  let token = getToken()
+  const hadSession = Boolean(token) || hasSessionHint()
+
+  const shouldProactiveRefresh =
+    !retried &&
+    !isAuthEntry &&
+    ((token !== null && isTokenExpiringSoon(token)) || (token === null && hasSessionHint()))
+
+  if (shouldProactiveRefresh) {
+    const refreshStatus = await refreshAccessToken()
+    if (refreshStatus === 'refreshed') {
+      token = getToken()
+    } else if (refreshStatus === 'unauthorized') {
+      throw expireSessionError(hadSession)
+    } else if (token === null) {
+      throw new ApiError(
+        'Não foi possível renovar sua sessão agora. Verifique sua conexão e tente novamente.',
+        0,
+        'networkError',
+      )
+    }
+  }
+
   if (token) {
     headers.set('Authorization', `Bearer ${token}`)
   }
@@ -389,16 +460,25 @@ export async function request<T>(path: string, init: RequestInit = {}, retried =
     )
   }
 
-  const isAuthEntry = ['/api/v1/auth/login', '/api/v1/auth/register', '/api/v1/auth/refresh'].includes(path)
-  if (response.status === 401 && !retried && !isAuthEntry && await refreshAccessToken()) {
-    return request<T>(path, init, true)
+  if (response.status === 401 && !isAuthEntry) {
+    if (!retried) {
+      const refreshStatus = await refreshAccessToken()
+      if (refreshStatus === 'refreshed') {
+        return request<T>(path, init, true)
+      }
+      if (refreshStatus === 'unauthorized') {
+        throw expireSessionError(hadSession)
+      }
+      throw new ApiError(
+        'Não foi possível validar sua sessão agora. Verifique sua conexão e tente novamente.',
+        401,
+        'refreshUnavailable',
+      )
+    }
+    throw expireSessionError(hadSession)
   }
 
   const body = await parseJsonSafe<T>(response)
-  if (response.status === 401) {
-    clearToken()
-  }
-
   if (!response.ok || !body?.success) {
     const details = body?.error?.details?.trim()
     const baseMessage = body?.message?.trim()

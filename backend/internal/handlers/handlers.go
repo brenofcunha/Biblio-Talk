@@ -173,7 +173,9 @@ func (h *Handler) Refresh(c *fiber.Ctx) error {
 	defer cancel()
 	session, err := h.Auth.Refresh(ctx, c.Cookies("biblio-talk-refresh"))
 	if err != nil {
-		h.clearRefreshCookie(c)
+		if errors.Is(err, services.ErrInvalidSession) {
+			h.clearRefreshCookie(c)
+		}
 		return authError(c, err, "Não foi possível renovar a sessão")
 	}
 	h.setRefreshCookie(c, session.RefreshToken)
@@ -273,6 +275,20 @@ func authError(c *fiber.Ctx, err error, fallback string) error {
 	}
 }
 
+func (h *Handler) refreshCookieSameSite() string {
+	switch h.Cfg.RefreshCookieSameSite {
+	case "None":
+		if h.Cfg.RefreshCookieSecure {
+			return "None"
+		}
+		return "Lax"
+	case "Strict":
+		return "Strict"
+	default:
+		return "Lax"
+	}
+}
+
 func (h *Handler) setRefreshCookie(c *fiber.Ctx, token string) {
 	lifetime := int(h.Cfg.RefreshTokenExpiration.Seconds())
 	c.Cookie(&fiber.Cookie{
@@ -281,7 +297,7 @@ func (h *Handler) setRefreshCookie(c *fiber.Ctx, token string) {
 		Path:     "/api/v1/auth",
 		HTTPOnly: true,
 		Secure:   h.Cfg.RefreshCookieSecure,
-		SameSite: "Lax",
+		SameSite: h.refreshCookieSameSite(),
 		MaxAge:   lifetime,
 		Expires:  time.Now().Add(h.Cfg.RefreshTokenExpiration),
 	})
@@ -294,7 +310,7 @@ func (h *Handler) clearRefreshCookie(c *fiber.Ctx) {
 		Path:     "/api/v1/auth",
 		HTTPOnly: true,
 		Secure:   h.Cfg.RefreshCookieSecure,
-		SameSite: "Lax",
+		SameSite: h.refreshCookieSameSite(),
 		MaxAge:   -1,
 		Expires:  time.Unix(1, 0),
 	})

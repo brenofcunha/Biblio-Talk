@@ -204,6 +204,7 @@ export default function App() {
       <AuthScreen
         initialMode={initialAuthMode}
         actionToken={authActionToken}
+        initialNotice={store.authNotice}
         theme={store.theme}
         onToggleTheme={store.toggleTheme}
         onAuthenticated={store.handleAuthenticated}
