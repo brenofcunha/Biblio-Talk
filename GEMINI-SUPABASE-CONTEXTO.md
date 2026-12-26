@@ -12,9 +12,9 @@ API Go/Fiber, sem migrar a autenticação para o Supabase Auth neste momento.
 ## Estado atual do projeto
 
 - **Etapas 1 a 4:** concluídas.
-- **Etapa 5:** ainda pendente.
-- **Etapa 6:** deploy da API no Railway ainda pendente.
-- **Etapa 7:** deploy do frontend na Vercel ainda pendente.
+- **Etapa 5:** banco PostgreSQL no Supabase.
+- **Etapa 6:** API Go/Fiber hospedada na VPS.
+- **Etapa 7:** frontend React/Vite publicado na Vercel.
 - **Etapa 8:** testes automatizados e CI ainda pendentes.
 
 O plano oficial está em [Plano-de-desenvolvimento.md](./Plano-de-desenvolvimento.md).
@@ -164,8 +164,8 @@ Executar e registrar evidências para cada item:
 
 ## Recomendações para a configuração
 
-1. Criar o projeto Supabase e escolher a região mais próxima do futuro backend
-   no Railway.
+1. Criar o projeto Supabase e escolher a região mais próxima da VPS do
+   backend.
 2. Usar a conexão PostgreSQL recomendada pelo Supabase para o backend. Validar
    se o modo escolhido é adequado para migrações e para `pgxpool`; não usar a
    chave pública `anon` como substituta de `DATABASE_URL`.
@@ -182,7 +182,8 @@ Executar e registrar evidências para cada item:
 
 5. Fazer um smoke test de cadastro, login, criação de livro/registro de
    leitura e consulta do feed.
-6. Só depois configurar a mesma `DATABASE_URL` como segredo no Railway.
+6. Só depois configurar a mesma `DATABASE_URL` como variável de ambiente/segredo
+   na VPS.
 
 ## Cuidados e decisões que o Gemini deve respeitar
 

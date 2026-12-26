@@ -45,7 +45,7 @@ func TestResolveRefreshCookieSameSite(t *testing.T) {
 			secure:        true,
 			allowedOrigin: "https://biblio-talk.vercel.app",
 			frontendURL:   "https://biblio-talk.vercel.app",
-			publicBaseURL: "https://biblio-talk-api.up.railway.app",
+			publicBaseURL: "https://api.biblio-talk.com",
 			want:          "None",
 		},
 		{
@@ -80,7 +80,7 @@ func TestResolveRefreshCookieSameSite(t *testing.T) {
 			secure:        true,
 			allowedOrigin: "https://biblio-talk.vercel.app",
 			frontendURL:   "https://biblio-talk.vercel.app",
-			publicBaseURL: "https://biblio-talk-api.up.railway.app",
+			publicBaseURL: "https://api.biblio-talk.com",
 			want:          "Strict",
 		},
 	}

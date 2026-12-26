@@ -1,4 +1,4 @@
-﻿# Plano de desenvolvimento
+# Plano de desenvolvimento
 
 ## Objetivo
 
@@ -14,14 +14,14 @@ leitores, com frontend React, API em Go, PostgreSQL e publicação em nuvem.
 | Banco | PostgreSQL local disponível via Docker Compose. |
 | Supabase | Pode ser usado como PostgreSQL remoto via `DATABASE_URL`; Supabase Auth ainda não está integrado. |
 | Frontend | React/Vite integrado à API Go para autenticação, busca, catálogo, feed, perfil, estatísticas, listas, estantes, diário e registro de leitura. |
-| Deploy | Ainda não há configuração para Vercel, Railway, CI/CD ou provisionamento de produção. |
+| Deploy | Frontend publicado na Vercel; API em Go/Fiber hospedada na VPS; banco PostgreSQL no Supabase. |
 | Testes | `go test ./...` executa, mas ainda faltam testes automatizados de comportamento e integração. |
 | Estrutura | A API de referência está em `C:\Users\Breno\Downloads\lume_api`, fora do repositório principal. |
 
 ## Arquitetura alvo do MVP
 
 - **Frontend:** React + Vite publicado na Vercel.
-- **Backend:** Go/Fiber publicado no Railway.
+- **Backend:** Go/Fiber publicado na VPS.
 - **Banco:** PostgreSQL do Supabase.
 - **Autenticação:** JWT gerado e validado pela API Go.
 - **Comunicação:** API REST com paginação por cursor.
@@ -127,20 +127,26 @@ próprio e Supabase Auth na mesma etapa.
 - [ ] Remover credenciais fixas de desenvolvimento da configuração de produção.
 - [ ] Configurar usuários e permissões de banco com menor privilégio.
 
-### 6. Preparar o deploy da API no Railway
+### 6. Preparar o deploy da API na VPS
 
-- [ ] Criar `Dockerfile` para o backend.
+- [ ] Provisionar o serviço na VPS (binário Go com `systemd` ou container Docker/`Dockerfile`).
 - [ ] Usar a porta definida pela variável `PORT`.
+- [ ] Configurar proxy reverso com HTTPS (ex.: Nginx ou Caddy) apontando para a API.
 - [ ] Configurar o health check em `/healthz`.
 - [ ] Configurar graceful shutdown.
-- [ ] Definir as variáveis de ambiente no Railway:
+- [ ] Definir as variáveis de ambiente na VPS (em `.env` seguro fora do Git):
 
 ```text
 PORT
 DATABASE_URL
 JWT_SECRET
 JWT_EXPIRATION
+REFRESH_TOKEN_EXPIRATION
+REFRESH_COOKIE_SECURE
+REFRESH_COOKIE_SAMESITE
 CORS_ALLOWED_ORIGIN
+FRONTEND_URL
+PUBLIC_API_URL
 OPEN_LIBRARY_BASE_URL
 GOOGLE_BOOKS_BASE_URL
 GOOGLE_BOOKS_API_KEY
@@ -155,7 +161,7 @@ O `docker-compose.yml` deve permanecer voltado ao desenvolvimento local.
 ### 7. Preparar o deploy do frontend na Vercel
 
 - [ ] Configurar o projeto frontend na Vercel.
-- [ ] Definir `VITE_API_URL` apontando para a API no Railway.
+- [ ] Definir `VITE_API_URL` apontando para a URL HTTPS da API na VPS.
 - [ ] Configurar domínio permitido no CORS da API.
 - [ ] Garantir fallback das rotas do frontend após refresh.
 - [ ] Configurar variáveis de ambiente de produção.
@@ -184,7 +190,7 @@ O `docker-compose.yml` deve permanecer voltado ao desenvolvimento local.
 6. Implementar carregamento assíncrono do feed.
 7. Adicionar testes de integração.
 8. Migrar o banco local para Supabase.
-9. Publicar a API no Railway.
+9. Publicar a API na VPS.
 10. Publicar o frontend na Vercel.
 11. Configurar domínio, CORS, logs e monitoramento.
 
