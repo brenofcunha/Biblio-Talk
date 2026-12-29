@@ -159,6 +159,7 @@ JWT_SECRET=troque-este-segredo-em-producao
 JWT_EXPIRATION=15m
 REFRESH_TOKEN_EXPIRATION=720h
 REFRESH_COOKIE_SECURE=false
+REFRESH_COOKIE_SAMESITE=Lax
 CORS_ALLOWED_ORIGIN=http://localhost:5173
 FRONTEND_URL=http://localhost:5173
 SMTP_HOST=
@@ -170,8 +171,10 @@ SMTP_FROM=
 
 Open Library funciona sem chave. `GOOGLE_BOOKS_API_KEY` é opcional e só deve
 ser preenchida se o fallback do Google Books for necessário. Configure o SMTP
-antes de cadastrar contas; em produção, use `REFRESH_COOKIE_SECURE=true` e um
-segredo JWT aleatório e forte.
+antes de cadastrar contas; em produção (frontend na Vercel, API na VPS e banco
+no Supabase), use `REFRESH_COOKIE_SECURE=true`, `REFRESH_COOKIE_SAMESITE=None`
+para origens cross-site HTTPS (ou `Lax` se estiverem no mesmo domínio/site),
+`PUBLIC_API_URL`, `CORS_ALLOWED_ORIGIN` e um segredo JWT aleatório e forte.
 
 ### 3. Subir o PostgreSQL
 

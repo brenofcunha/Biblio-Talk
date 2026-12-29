@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   login,
   register,
@@ -15,6 +15,7 @@ import type { AuthMode } from '../types/biblio';
 interface AuthScreenProps {
   initialMode?: AuthMode;
   actionToken?: string;
+  initialNotice?: string;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onAuthenticated: (user: User) => void;
@@ -23,6 +24,7 @@ interface AuthScreenProps {
 export function AuthScreen({
   initialMode = 'login',
   actionToken = '',
+  initialNotice = '',
   theme,
   onToggleTheme,
   onAuthenticated,
@@ -32,8 +34,14 @@ export function AuthScreen({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(initialNotice);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialNotice) {
+      setNotice(initialNotice);
+    }
+  }, [initialNotice]);
 
   const switchMode = (next: AuthMode) => {
     setMode(next);

@@ -42,6 +42,7 @@ import {
   searchBooks,
   searchReaders,
   sendBookRecommendations,
+  setSessionExpiredHandler,
   unfollowUser,
   unlikeLog,
   unlikeNote,
@@ -227,6 +228,7 @@ export function useBiblioStore(authActionToken: string) {
   const [dataLoading, setDataLoading] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [authNotice, setAuthNotice] = useState<string>('');
 
   const [shelves, setShelves] = useState<ShelfEntry[]>([]);
   const [apiSessions, setApiSessions] = useState<ApiReadingSession[]>([]);
@@ -652,10 +654,40 @@ export function useBiblioStore(authActionToken: string) {
     });
   }, [user?.id]);
 
+  const resetLocalSessionState = useCallback(() => {
+    clearToken();
+    setUser(null);
+    setProfileDetail(null);
+    setShelves([]);
+    setApiSessions([]);
+    setLogs([]);
+    setRawNotes([]);
+    setLists([]);
+    setFeedItems([]);
+    setStats({});
+    setChallenge(null);
+    setGoals([]);
+    setReceivedRecommendations([]);
+    setMyBugReports([]);
+    setActionNotice(null);
+  }, []);
+
+  useEffect(() => {
+    setSessionExpiredHandler(() => {
+      resetLocalSessionState();
+      setApiError(null);
+      setAuthNotice('Sua sessão expirou. Faça login novamente para continuar.');
+    });
+    return () => {
+      setSessionExpiredHandler(null);
+    };
+  }, [resetLocalSessionState]);
+
   const handleAuthenticated = useCallback((authenticatedUser: User) => {
     setUser(authenticatedUser);
     setActionNotice(null);
     setApiError(null);
+    setAuthNotice('');
   }, []);
 
   const signOutUser = useCallback(async () => {
@@ -665,26 +697,15 @@ export function useBiblioStore(authActionToken: string) {
     } catch {
       // Clear local session even if server logout fails
     } finally {
-      clearToken();
-      setUser(null);
-      setProfileDetail(null);
-      setShelves([]);
-      setApiSessions([]);
-      setLogs([]);
-      setRawNotes([]);
-      setLists([]);
-      setFeedItems([]);
-      setStats({});
-      setChallenge(null);
-      setGoals([]);
-      setActionNotice(null);
+      resetLocalSessionState();
+      setAuthNotice('');
       trackUsageEvent({
         event_name: 'auth_logout',
         screen: 'perfil',
         user_id: previousUserId,
       });
     }
-  }, [user?.id]);
+  }, [resetLocalSessionState, user?.id]);
 
   const searchCatalog = useCallback(
     async (queryText: string): Promise<BookItem[]> => {
@@ -1943,6 +1964,7 @@ export function useBiblioStore(authActionToken: string) {
     setApiError,
     actionNotice,
     setActionNotice,
+    authNotice,
     profile,
     books,
     popularBooks: popularBookItems,

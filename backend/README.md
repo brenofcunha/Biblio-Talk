@@ -101,13 +101,18 @@ curl localhost:3000/api/v1/feed -H "Authorization: Bearer $TOKEN"  # feed com cu
 
 Configure `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD` e
 `SMTP_FROM` no `.env` para enviar links de confirmação e redefinição. O SMTP
-precisa oferecer STARTTLS. Em produção, configure também `FRONTEND_URL`,
-`REFRESH_COOKIE_SECURE=true`, `JWT_SECRET` e `REFRESH_TOKEN_EXPIRATION`.
+precisa oferecer STARTTLS. Em produção (frontend na Vercel, API na VPS e banco
+no Supabase), configure também `FRONTEND_URL`, `PUBLIC_API_URL`,
+`CORS_ALLOWED_ORIGIN`, `REFRESH_COOKIE_SECURE=true`,
+`REFRESH_COOKIE_SAMESITE=None` (quando frontend e API estiverem em domínios
+diferentes; use `Lax` se estiverem no mesmo domínio/site), `JWT_SECRET` e
+`REFRESH_TOKEN_EXPIRATION`.
 
-## Produção (Supabase)
+## Produção (VPS + Supabase)
 
-- Use a *connection string* do painel do Supabase com `sslmode=require`.
-- `JWT_SECRET`: gere com `openssl rand -hex 32` e mantenha no seu gerenciador de segredos.
+- **API na VPS:** compile e publique o binário Go (`go build ./cmd/api`) com proxy reverso HTTPS (Nginx/Caddy) e gerenciador de serviço (`systemd`/Docker), expondo `/healthz` e mantendo o `.env` fora do Git.
+- **Banco no Supabase:** use a *connection string* do painel do Supabase com `sslmode=require`.
+- `JWT_SECRET`: gere com `openssl rand -hex 32` e mantenha no `.env` / gerenciador de segredos da VPS.
 - As migrações são compatíveis com Supabase (extensão `pg_trgm` disponível na plataforma).
 
 > **Nota:** o smoke test de ponta a ponta (banco + migrações + fluxo curl) não foi executado no ambiente de build por indisponibilidade do daemon Docker/servidor PostgreSQL local; o projeto compila e o `go vet` passam sem erros. Execute os passos acima na sua máquina para validar o fluxo completo.
