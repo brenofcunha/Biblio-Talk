@@ -1,0 +1,10 @@
+{
+  "expo": {
+    "name": "Lume",
+    "slug": "lume-leitura",
+    "version": "0.1.0",
+    "userInterfaceStyle": "automatic",
+    "orientation": "portrait",
+    "platforms": ["ios", "android"]
+  }
+}
