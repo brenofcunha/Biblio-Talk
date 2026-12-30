@@ -82,16 +82,26 @@ export default function Mobile() {
       if (token) headers.Authorization = token;
       let payload = body;
       if (path === "/api/v1/users/me/media") {
-        const { image, kind } = JSON.parse(body);
-        file = new File(Paths.cache, "lume-" + Date.now() + ".jpg");
+        const { image, kind, mime } = JSON.parse(body);
+        const safeMime =
+          mime && /^image\/(webp|png|jpeg|jpg)$/i.test(mime)
+            ? mime.toLowerCase()
+            : "image/jpeg";
+        const ext =
+          safeMime === "image/webp"
+            ? "webp"
+            : safeMime === "image/png"
+              ? "png"
+              : "jpg";
+        file = new File(Paths.cache, "lume-" + Date.now() + "." + ext);
         file.create();
         file.write(image, { encoding: "base64" });
         payload = new FormData();
         payload.append("kind", kind);
         payload.append("file", {
           uri: file.uri,
-          name: "foto.jpg",
-          type: "image/jpeg",
+          name: "foto." + ext,
+          type: safeMime,
         });
       } else if (body) headers["Content-Type"] = "application/json";
       const r = await fetch(base + path, {

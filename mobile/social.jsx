@@ -139,9 +139,13 @@ async function resize(file, banner) {
   try {
     img.src = url;
     await img.decode();
-    const canvas = document.createElement("canvas"),
-      w = (canvas.width = banner ? 1080 : 400),
-      h = (canvas.height = banner ? 360 : 400);
+    const maxW = banner ? 1280 : 512;
+    const minW = banner ? 640 : 256;
+    const w = Math.min(maxW, Math.max(minW, img.width || maxW));
+    const h = banner ? Math.round(w / 3) : w;
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
     const ratio = Math.max(w / img.width, h / img.height);
     canvas
       .getContext("2d")
@@ -152,10 +156,27 @@ async function resize(file, banner) {
         img.width * ratio,
         img.height * ratio,
       );
-    return canvas.toDataURL("image/jpeg", 0.82);
+    // Prefer WebP when supported by the browser canvas, falling back to JPEG
+    let mime = "image/jpeg";
+    try {
+      const probe = canvas.toDataURL("image/webp", 0.8);
+      if (probe.startsWith("data:image/webp")) mime = "image/webp";
+    } catch {}
+    const maxDataUrlChars = 1100000; // ~825 KB binary ceiling before upload
+    let out = canvas.toDataURL(mime, 0.82);
+    for (const q of [0.72, 0.6, 0.48]) {
+      if (out.length <= maxDataUrlChars) break;
+      out = canvas.toDataURL(mime, q);
+    }
+    return out;
   } finally {
     URL.revokeObjectURL(url);
   }
+}
+function parseDataUrl(dataUrl) {
+  const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(dataUrl || "");
+  if (!match) return { mime: "image/jpeg", base64: (dataUrl || "").split(",")[1] || "" };
+  return { mime: match[1].toLowerCase(), base64: match[2] };
 }
 export function Editor({ form, change, user, commit }) {
   const [busy, B] = useState(false),
@@ -179,9 +200,10 @@ export function Editor({ form, change, user, commit }) {
                 try {
                   const url = await resize(file, k === "banner");
                   change((f) => ({ ...f, [k + "Url"]: url }));
-                } catch (e) {
+                } catch (err) {
                   M(
-                    "Não foi possível abrir a foto. Tente um JPG ou PNG de até 16 MB.",
+                    err?.message ||
+                      "Não foi possível abrir a foto. Tente um JPG, PNG ou WebP de até 16 MB.",
                   );
                 } finally {
                   B(false);
@@ -203,7 +225,7 @@ export function Editor({ form, change, user, commit }) {
       ))}
       <small>
         {user
-          ? "Ao salvar, as fotos e os dados serão enviados ao seu perfil."
+          ? "Os dados de texto são salvos primeiro; foto e capa são enviadas de forma independente."
           : "Como visitante, as alterações ficam só aqui."}
       </small>
       {msg && <small role="alert">{msg}</small>}
@@ -214,56 +236,84 @@ export function Editor({ form, change, user, commit }) {
           B(true);
           M("");
           try {
-            const next = { ...form };
-            if (user) {
-              const prev = await request(path(user.username));
-              if (!prev.isOwner)
-                throw Error("Entre novamente para editar o perfil.");
-              for (const kind of ["avatar", "banner"]) {
-                const k = kind + "Url";
-                if (next[k]?.startsWith("data:"))
-                  next[k] = (
-                    await request("/users/me/media", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        kind,
-                        image: next[k].split(",")[1],
-                      }),
-                    })
-                  ).url;
-              }
-              const {
-                favoriteGenres,
-                isPublic,
-                showActivity,
-                showNotes,
-                showAnnualGoal,
-              } = prev;
-              await request("/users/me/profile", {
-                method: "PUT",
-                body: JSON.stringify({
-                  favoriteGenres,
-                  isPublic,
-                  showActivity,
-                  showNotes,
-                  showAnnualGoal,
-                  displayName: next.name.trim(),
-                  location: next.place || "",
-                  bio: next.description || "",
-                  avatarUrl: next.avatarUrl || null,
-                  bannerUrl: next.bannerUrl || null,
-                }),
+            if (!user) {
+              commit({ ...form, name: form.name.trim() }, null, {
+                navigateBack: true,
               });
+              return;
             }
-            commit(next);
+
+            // 1. Persistir primeiro os campos de texto (sem enviar data: URLs)
+            const savedProfile = await request("/users/me/profile", {
+              method: "PUT",
+              body: JSON.stringify({
+                displayName: form.name.trim(),
+                location: form.place || "",
+                bio: form.description || "",
+              }),
+            });
+
+            const confirmedRemote = {
+              ...(savedProfile || {}),
+              displayName: savedProfile?.displayName || form.name.trim(),
+              location: savedProfile?.location ?? (form.place || ""),
+              bio: savedProfile?.bio ?? (form.description || ""),
+            };
+            const confirmedBio = {
+              name: confirmedRemote.displayName,
+              place: confirmedRemote.location || "",
+              description: confirmedRemote.bio || "",
+              avatarUrl: confirmedRemote.avatarUrl ?? (form.avatarUrl?.startsWith("data:") ? "" : form.avatarUrl || ""),
+              bannerUrl: confirmedRemote.bannerUrl ?? (form.bannerUrl?.startsWith("data:") ? "" : form.bannerUrl || ""),
+            };
+
+            // 2. Upload independente de avatar e capa (falha de mídia não desfaz os textos)
+            const mediaErrors = [];
+            for (const [kind, label] of [
+              ["avatar", "foto de perfil"],
+              ["banner", "capa"],
+            ]) {
+              const field = kind + "Url";
+              const pendingDataUrl = form[field];
+              if (!pendingDataUrl?.startsWith("data:")) continue;
+              try {
+                const { mime, base64 } = parseDataUrl(pendingDataUrl);
+                const uploaded = await request("/users/me/media", {
+                  method: "POST",
+                  body: JSON.stringify({ kind, image: base64, mime }),
+                });
+                if (uploaded?.url) {
+                  confirmedBio[field] = uploaded.url;
+                  confirmedRemote[field] = uploaded.url;
+                  change((prevForm) => ({ ...prevForm, [field]: uploaded.url }));
+                }
+              } catch (mediaErr) {
+                mediaErrors.push(
+                  `${label}: ${mediaErr?.message || "erro desconhecido"}`,
+                );
+              }
+            }
+
+            if (mediaErrors.length > 0) {
+              // Persiste no estado os dados de texto já confirmados pelo servidor e informa erro real da mídia
+              commit(confirmedBio, confirmedRemote, { navigateBack: false });
+              M(
+                "Dados do perfil salvos, mas não foi possível enviar a mídia (" +
+                  mediaErrors.join("; ") +
+                  ").",
+              );
+              return;
+            }
+
+            commit(confirmedBio, confirmedRemote, { navigateBack: true });
           } catch (e) {
-            M(e.message);
+            M(e?.message || "Não foi possível salvar o perfil.");
           } finally {
             B(false);
           }
         }}
       >
-        {busy ? "Aguarde…" : "Salvar alterações"}
+        {busy ? "Salvando…" : "Salvar alterações"}
       </button>
     </>
   );

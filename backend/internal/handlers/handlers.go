@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -350,19 +352,27 @@ func (h *Handler) UpdateMe(c *fiber.Ctx) error {
 	return utils.Success(c, fiber.StatusOK, nil, "Perfil atualizado com sucesso")
 }
 
-func (h *Handler) UpdateProfile(c *fiber.Ctx) error {
-	var req dto.UpdateProfileRequest
-	if err := c.BodyParser(&req); err != nil {
-		return utils.Fail(c, fiber.StatusBadRequest, "invalidBody", "JSON inválido", err.Error())
+func mergeProfileUpdate(existing *models.User, req dto.UpdateProfileRequest) models.User {
+	displayName := existing.DisplayName
+	if strings.TrimSpace(req.DisplayName) != "" {
+		displayName = strings.TrimSpace(req.DisplayName)
 	}
-	ctx, cancel := h.withTimeout(c)
-	defer cancel()
-	userID := c.Locals("userId").(string)
-	existing, err := h.UserRepo.FindByID(ctx, userID)
-	if err != nil {
-		return userError(c, err, "Usuário não encontrado")
+	bio := existing.Bio
+	if req.Bio != nil {
+		bio = req.Bio
 	}
-
+	location := existing.Location
+	if req.Location != nil {
+		location = req.Location
+	}
+	avatarURL := existing.AvatarURL
+	if req.AvatarURL != nil {
+		avatarURL = req.AvatarURL
+	}
+	bannerURL := existing.BannerURL
+	if req.BannerURL != nil {
+		bannerURL = req.BannerURL
+	}
 	accent := existing.AccentColor
 	if req.AccentColor != nil {
 		accent = *req.AccentColor
@@ -391,27 +401,48 @@ func (h *Handler) UpdateProfile(c *fiber.Ctx) error {
 	if req.ShowAnnualGoal != nil {
 		showAnnualGoal = *req.ShowAnnualGoal
 	}
-
-	err = h.Users.UpdateProfile(ctx, userID, models.User{
-		DisplayName:    req.DisplayName,
-		Bio:            req.Bio,
-		AvatarURL:      req.AvatarURL,
-		BannerURL:      req.BannerURL,
+	return models.User{
+		DisplayName:    displayName,
+		Bio:            bio,
+		AvatarURL:      avatarURL,
+		BannerURL:      bannerURL,
 		AccentColor:    accent,
-		Location:       req.Location,
+		Location:       location,
 		FavoriteGenres: genres,
 		PinnedBookIDs:  pinned,
 		IsPublic:       isPublic,
 		ShowActivity:   showActivity,
 		ShowNotes:      showNotes,
 		ShowAnnualGoal: showAnnualGoal,
-	})
+	}
+}
+
+func (h *Handler) UpdateProfile(c *fiber.Ctx) error {
+	var req dto.UpdateProfileRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidBody", "JSON inválido", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	userID := c.Locals("userId").(string)
+	existing, err := h.UserRepo.FindByID(ctx, userID)
 	if err != nil {
+		return userError(c, err, "Usuário não encontrado")
+	}
+
+	merged := mergeProfileUpdate(existing, req)
+	if err := h.Users.UpdateProfile(ctx, userID, merged); err != nil {
+		slog.Error("falha ao atualizar perfil", "userId", userID, "err", err)
 		return userError(c, err, "Falha ao atualizar perfil")
 	}
 	updated, err := h.Users.GetMyProfile(ctx, userID, time.Now().Year())
 	if err != nil {
-		return utils.Success(c, fiber.StatusOK, nil, "Perfil atualizado")
+		slog.Warn("GetMyProfile falhou após UpdateProfile, usando fallback básico", "userId", userID, "err", err)
+		basic, basicErr := h.Users.GetBasicProfile(ctx, userID)
+		if basicErr != nil {
+			return utils.Success(c, fiber.StatusOK, nil, "Perfil atualizado")
+		}
+		return utils.Success(c, fiber.StatusOK, basic, "Perfil atualizado")
 	}
 	return utils.Success(c, fiber.StatusOK, updated, "Perfil atualizado")
 }
@@ -423,7 +454,7 @@ func (h *Handler) UploadUserMedia(c *fiber.Ctx) error {
 		return utils.Fail(c, fiber.StatusBadRequest, "missingFile", "Envie uma imagem no campo file", err.Error())
 	}
 	if fileHeader.Size > 5*1024*1024 {
-		return utils.Fail(c, fiber.StatusBadRequest, "fileTooLarge", "A imagem deve ter no máximo 5 MB", "")
+		return utils.Fail(c, fiber.StatusRequestEntityTooLarge, "fileTooLarge", "A imagem deve ter no máximo 5 MB", "reduza o tamanho da imagem antes de enviar")
 	}
 	f, err := fileHeader.Open()
 	if err != nil {
@@ -434,10 +465,16 @@ func (h *Handler) UploadUserMedia(c *fiber.Ctx) error {
 	if err != nil {
 		return utils.Fail(c, fiber.StatusBadRequest, "invalidFile", "Falha ao ler arquivo", err.Error())
 	}
+	if len(data) > 5*1024*1024 {
+		return utils.Fail(c, fiber.StatusRequestEntityTooLarge, "fileTooLarge", "A imagem deve ter no máximo 5 MB", "reduza o tamanho da imagem antes de enviar")
+	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	url, err := h.Users.UploadUserMedia(ctx, c.Locals("userId").(string), kind, fileHeader.Header.Get("Content-Type"), data)
+	userID := c.Locals("userId").(string)
+	contentType := fileHeader.Header.Get("Content-Type")
+	url, err := h.Users.UploadUserMedia(ctx, userID, kind, contentType, data)
 	if err != nil {
+		slog.Error("falha ao enviar mídia do perfil", "userId", userID, "kind", kind, "contentType", contentType, "sizeBytes", len(data), "err", err)
 		return userError(c, err, "Falha ao enviar mídia do perfil")
 	}
 	return utils.Success(c, fiber.StatusOK, map[string]string{"url": url, "kind": kind}, "Mídia atualizada")
@@ -572,8 +609,11 @@ func userError(c *fiber.Ctx, err error, fallback string) error {
 	case errors.Is(err, services.ErrInvalidProfile), errors.Is(err, services.ErrInvalidPrivacy),
 		errors.Is(err, services.ErrInvalidConsent), errors.Is(err, services.ErrInvalidChallenge):
 		return utils.Fail(c, fiber.StatusBadRequest, "invalidUserData", err.Error(), "")
+	case errors.Is(err, services.ErrMediaStorageFailed):
+		return utils.Fail(c, fiber.StatusBadGateway, "mediaStorageError", fallback, err.Error())
 	default:
-		return utils.Fail(c, fiber.StatusInternalServerError, "userOperationFailed", fallback, "")
+		slog.Error("erro operacional de usuário", "fallback", fallback, "err", err)
+		return utils.Fail(c, fiber.StatusInternalServerError, "userOperationFailed", fallback, err.Error())
 	}
 }
 

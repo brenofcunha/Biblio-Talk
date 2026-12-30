@@ -93,7 +93,7 @@ func main() {
 		_ = app.ShutdownWithContext(shutdownCtx)
 	}()
 
-	logger.Info("API Lume iniciada", "port", cfg.Port)
+	logger.Info("API Lume iniciada", "port", cfg.Port, "storageMode", storageSvc.StorageMode(), "userMediaBucket", storageSvc.UserMediaBucket())
 	if err := app.Listen(":" + cfg.Port); err != nil {
 		logger.Error("erro ao iniciar servidor", "err", err)
 		os.Exit(1)

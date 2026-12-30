@@ -13,7 +13,10 @@ import (
 )
 
 func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.App {
-	app := fiber.New(fiber.Config{ErrorHandler: middleware.ErrorHandler})
+	app := fiber.New(fiber.Config{
+		BodyLimit:    10 * 1024 * 1024,
+		ErrorHandler: middleware.ErrorHandler,
+	})
 	app.Use(middleware.RequestID())
 	app.Use(middleware.SlogRequest(logger))
 	app.Use(cors.New(cors.Config{AllowOrigins: cfg.AllowedOrigin, AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Request-Id", AllowCredentials: true}))

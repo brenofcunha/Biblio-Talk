@@ -1099,8 +1099,15 @@ export function useJournal({
         <>
           <Editor
             {...{ form, change, user }}
-            commit={(next) => {
-              if (save({ bio: next })) stackSet((v) => v.slice(0, -1));
+            commit={(next, savedRemote, opts) => {
+              if (savedRemote) {
+                setRemote((old) => ({ ...(old || {}), ...savedRemote }));
+                bump((x) => x + 1);
+              }
+              const ok = save({ bio: next });
+              if (ok && opts?.navigateBack !== false) {
+                stackSet((v) => v.slice(0, -1));
+              }
             }}
           />
         </>,

@@ -180,6 +180,14 @@ func (s *UserService) GetMyProfile(ctx context.Context, userID string, year int)
 	return profile, nil
 }
 
+func (s *UserService) GetBasicProfile(ctx context.Context, userID string) (map[string]interface{}, error) {
+	user, err := s.users.FindByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return userProfileData(user, true), nil
+}
+
 func (s *UserService) UpdateMe(ctx context.Context, userID string, bio, avatarURL *string, top4 []string) error {
 	if err := validateFavorites(top4); err != nil {
 		return err

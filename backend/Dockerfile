@@ -15,7 +15,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /app/server 
 FROM alpine:3.21
 
 WORKDIR /app
-RUN apk add --no-cache ca-certificates tzdata wget && mkdir -p /app/uploads
+RUN apk add --no-cache ca-certificates tzdata wget && mkdir -p /app/uploads/user-media /app/uploads/book-covers /app/uploads/bug-reports && chmod -R 755 /app/uploads
 
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/migrations ./migrations

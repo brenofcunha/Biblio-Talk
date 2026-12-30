@@ -75,10 +75,24 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 
   // Convert base64 media upload payload into multipart FormData (matching LumeMobile.tsx)
   if (urlStr === "/api/v1/users/me/media" && typeof body === "string") {
-    const { image, kind } = JSON.parse(body) as { image: string; kind: string };
+    const { image, kind, mime } = JSON.parse(body) as {
+      image: string;
+      kind: string;
+      mime?: string;
+    };
+    const safeMime =
+      mime && /^image\/(webp|png|jpeg|jpg)$/i.test(mime)
+        ? mime.toLowerCase()
+        : "image/jpeg";
+    const ext =
+      safeMime === "image/webp"
+        ? "webp"
+        : safeMime === "image/png"
+          ? "png"
+          : "jpg";
     const form = new FormData();
     form.append("kind", kind);
-    form.append("file", base64ToBlob(image, "image/jpeg"), "foto.jpg");
+    form.append("file", base64ToBlob(image, safeMime), `foto.${ext}`);
     body = form;
   } else if (body && !(body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
