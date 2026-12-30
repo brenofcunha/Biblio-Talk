@@ -10,6 +10,10 @@ import {
   dedupeBooksByWork,
   formatLanguageBadge,
   applyEditionToBook,
+  sanitizeDisplayText,
+  inferWorkLanguage,
+  looksEnglishProse,
+  hasValidCoverUrl,
 } from "./model.ts";
 const book = samples[0],
   state = { ...initial, now: book, position: 20 };
@@ -122,4 +126,49 @@ test("applyEditionToBook troca capa e editora mantendo id da obra", () => {
   assert.equal(updated.selectedEditionId, "ed-2");
   assert.equal(updated.coverUrl, "https://example.com/new.jpg");
   assert.equal(updated.publisher, "Agir");
+});
+
+test("sanitizeDisplayText remove caracteres de controle MARC-8 e inferWorkLanguage identifica idioma pelo título", () => {
+  assert.equal(
+    sanitizeDisplayText("\u0098O \u009cHobbit ou ida e volta"),
+    "O Hobbit ou ida e volta",
+  );
+  assert.equal(inferWorkLanguage("The Hobbit", ["eng", "por"], true), "en");
+  assert.equal(inferWorkLanguage("Le petit prince", ["fre", "por"], true), "fr");
+  assert.equal(inferWorkLanguage("O Pequeno Príncipe", ["eng", "por"], true), "pt");
+  assert.equal(
+    looksEnglishProse(
+      "One evening just lately, as I was coming back from town to Engenho Novo on the Central line train, I met a young man from this neighborhood.",
+    ),
+    true,
+  );
+  assert.equal(
+    hasValidCoverUrl("http://localhost:3000/uploads/book-covers/123.jpg"),
+    false,
+  );
+});
+
+test("dedupeBooksByWork prioriza clássico com múltiplas edições sobre homônimo sem capa", () => {
+  const results = dedupeBooksByWork(
+    [
+      {
+        id: "demo-valerie",
+        title: "Pequeno príncipe",
+        authors: ["Valérie Latour-Burney"],
+        language: "pt",
+        isbn13: "9780000000001",
+      },
+      {
+        id: "saint-1",
+        title: "O Pequeno Príncipe",
+        authors: ["Antoine de Saint-Exupéry"],
+        coverUrl: "https://books.googleusercontent.com/pp.jpg",
+        language: "pt-BR",
+        isbn13: "9788595081512",
+        editionsCount: 3,
+      },
+    ],
+    "Pequeno príncipe",
+  );
+  assert.equal(results[0].authors[0], "Antoine de Saint-Exupéry");
 });

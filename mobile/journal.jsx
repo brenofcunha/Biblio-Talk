@@ -15,7 +15,10 @@ import {
   cleanAuthors,
   formatLanguageBadge,
   hasValidCoverUrl,
+  isPortugueseLanguage,
+  looksEnglishProse,
   normalizeLanguage,
+  sanitizeDisplayText,
 } from "./model";
 const labels = [
   "Quero ler",
@@ -744,7 +747,7 @@ export function useJournal({
         <>
           <div className="hero">
             {cover(b, true)}
-            <h2>{b.title}</h2>
+            <h2>{sanitizeDisplayText(b.title)}</h2>
             <small>{heroAuthors}</small>
             {(heroMeta.length > 0 || heroLangBadge) && (
               <div className="heroMeta">
@@ -803,7 +806,10 @@ export function useJournal({
               <small>Carregando detalhes…</small>
             )}
           </section>
-          {b.description && <Synopsis key={b.id} value={b.description} />}
+          {b.description &&
+            !(isPortugueseLanguage(b.language) && looksEnglishProse(b.description)) && (
+              <Synopsis key={b.id} value={sanitizeDisplayText(b.description)} />
+            )}
           <button
             className="primary"
             disabled={pending || loading}

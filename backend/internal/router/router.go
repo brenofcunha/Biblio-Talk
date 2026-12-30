@@ -22,6 +22,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	app.Use(cors.New(cors.Config{AllowOrigins: cfg.AllowedOrigin, AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Request-Id", AllowCredentials: true}))
 
 	app.Get("/healthz", h.Healthz)
+	app.Get("/health", h.Healthz)
 	app.Static("/uploads", "./uploads")
 	v1 := app.Group("/api/v1")
 	auth := v1.Group("/auth")

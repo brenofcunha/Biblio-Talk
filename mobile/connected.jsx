@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from "react";
 import { View, TextInput, Pressable } from "react-native-web";
-import { Heart, MessageCircle } from "lucide-react";
+import { Heart, MessageCircle, Eye, EyeOff } from "lucide-react";
 import { request } from "./client";
 const send = (path, data, method = "POST") =>
   request(path, { method, body: data ? JSON.stringify(data) : undefined });
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const statuses = {
   tbr: "Quero ler",
   reading: "Lendo",
@@ -61,6 +62,7 @@ export function Signup({
   const [name, N] = useState(""),
     [pass, P] = useState(""),
     [passConfirm, PC] = useState(""),
+    [showPass, setShowPass] = useState(false),
     [code, C] = useState(initialToken),
     [msg, M] = useState(initialNotice),
     [isSuccessMsg, setIsSuccessMsg] = useState(false),
@@ -85,6 +87,7 @@ export function Signup({
 
   useEffect(() => {
     setConflict(false);
+    setShowPass(false);
     if (mode !== "signup") {
       P("");
       PC("");
@@ -178,6 +181,8 @@ export function Signup({
           return;
         }
         if (!email.trim()) throw Error("Informe o e-mail da sua conta.");
+        if (!EMAIL_RE.test(email.trim()))
+          throw Error("Informe um e-mail válido.");
         await send("/auth/password/reset-request", { email: email.trim() });
         setShowCodeInput(true);
         setIsSuccessMsg(true);
@@ -187,6 +192,8 @@ export function Signup({
         return;
       }
       if (!email.trim()) throw Error("Informe o e-mail.");
+      if (!EMAIL_RE.test(email.trim()))
+        throw Error("Informe um e-mail válido.");
       if (kind === "resend") {
         await send("/auth/email/verify-request", { email: email.trim() });
         setIsSuccessMsg(true);
@@ -248,7 +255,11 @@ export function Signup({
   }
 
   const recoveryTabs = !signup ? (
-    <View style={{ flexDirection: "row", gap: 8 }}>
+    <View
+      accessibilityRole="tablist"
+      accessibilityLabel="Opções de recuperação"
+      style={{ flexDirection: "row", gap: 8 }}
+    >
       {[
         ["reset", "Redefinir senha"],
         ["verify", "Ativar e-mail"],
@@ -277,6 +288,41 @@ export function Signup({
       })}
     </View>
   ) : null;
+
+  const passwordField = (placeholder, value, onChangeText, onSubmitEditing, label) => (
+    <View style={{ position: "relative", justifyContent: "center" }}>
+      <TextInput
+        style={[input, { paddingRight: 52 }]}
+        accessibilityLabel={label}
+        placeholder={placeholder}
+        placeholderTextColor={c.suave}
+        secureTextEntry={!showPass}
+        autoComplete="new-password"
+        value={value}
+        onChangeText={onChangeText}
+        onSubmitEditing={onSubmitEditing}
+      />
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={showPass ? "Ocultar senha" : "Mostrar senha"}
+        onPress={() => setShowPass((v) => !v)}
+        style={{
+          position: "absolute",
+          right: 6,
+          width: 44,
+          height: 44,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
+      >
+        {showPass ? (
+          <EyeOff size={20} color={c.suave} />
+        ) : (
+          <Eye size={20} color={c.suave} />
+        )}
+      </Pressable>
+    </View>
+  );
 
   const codeActions = (queryKey) => (
     <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
@@ -315,7 +361,7 @@ export function Signup({
 
   return (
     <View style={{ gap: 16 }}>
-      {title(signup ? "Crie sua conta" : "Recuperar conta", 28)}
+      {title(signup ? "Crie sua conta" : "Recuperar conta", 28, true)}
       {recoveryTabs}
       {text(
         signup
@@ -331,12 +377,16 @@ export function Signup({
         <View style={{ gap: 6 }}>
           <TextInput
             style={input}
+            accessibilityLabel="Nome de usuário"
             placeholder="Nome de usuário (ex.: breno ou maria_leitora)"
             placeholderTextColor={c.suave}
             autoCapitalize="none"
             autoCorrect={false}
             value={name}
-            onChangeText={N}
+            onChangeText={(v) => {
+              if (conflict) setConflict(false);
+              N(v);
+            }}
           />
           {text(
             nameChanged
@@ -351,32 +401,34 @@ export function Signup({
       {(!reset || !code.trim()) && (
         <TextInput
           style={input}
+          accessibilityLabel="E-mail da conta"
           placeholder="E-mail da conta"
           placeholderTextColor={c.suave}
           autoCapitalize="none"
           keyboardType="email-address"
           value={email}
-          onChangeText={E}
+          onChangeText={(v) => {
+            if (conflict) setConflict(false);
+            E(v);
+          }}
         />
       )}
 
       {signup ? (
-        <TextInput
-          style={input}
-          placeholder="Senha (mínimo 8 caracteres)"
-          placeholderTextColor={c.suave}
-          secureTextEntry
-          autoComplete="new-password"
-          value={pass}
-          onChangeText={P}
-          onSubmitEditing={() => act("signup")}
-        />
+        passwordField(
+          "Senha (mínimo 8 caracteres)",
+          pass,
+          P,
+          () => act("signup"),
+          "Senha",
+        )
       ) : reset ? (
         <>
           {showCodeInput && (
             <View style={{ gap: 8 }}>
               <TextInput
                 style={input}
+                accessibilityLabel="Código ou link de redefinição"
                 placeholder="Cole o código ou o link de redefinição"
                 placeholderTextColor={c.suave}
                 value={code}
@@ -387,25 +439,20 @@ export function Signup({
           )}
           {!!code.trim() && (
             <>
-              <TextInput
-                style={input}
-                placeholder="Nova senha (mínimo 8 caracteres)"
-                placeholderTextColor={c.suave}
-                secureTextEntry
-                autoComplete="new-password"
-                value={pass}
-                onChangeText={P}
-              />
-              <TextInput
-                style={input}
-                placeholder="Confirmar nova senha"
-                placeholderTextColor={c.suave}
-                secureTextEntry
-                autoComplete="new-password"
-                value={passConfirm}
-                onChangeText={PC}
-                onSubmitEditing={() => act("reset")}
-              />
+              {passwordField(
+                "Nova senha (mínimo 8 caracteres)",
+                pass,
+                P,
+                undefined,
+                "Nova senha",
+              )}
+              {passwordField(
+                "Confirmar nova senha",
+                passConfirm,
+                PC,
+                () => act("reset"),
+                "Confirmar nova senha",
+              )}
             </>
           )}
         </>
@@ -413,6 +460,7 @@ export function Signup({
         <View style={{ gap: 8 }}>
           <TextInput
             style={input}
+            accessibilityLabel="Código ou link de confirmação"
             placeholder="Cole o código ou o link de confirmação"
             placeholderTextColor={c.suave}
             value={code}

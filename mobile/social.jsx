@@ -116,15 +116,41 @@ export function Network({ user, p, reload }) {
     </>
   );
 }
+const ALLOWED_IMAGE_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+]);
+const ALLOWED_IMAGE_EXT = /\.(jpe?g|png|webp)$/i;
+
 export function Portrait({ data, name }) {
+  const [bannerErr, setBannerErr] = useState(false);
+  const [avatarErr, setAvatarErr] = useState(false);
+  useEffect(() => {
+    setBannerErr(false);
+  }, [data.bannerUrl]);
+  useEffect(() => {
+    setAvatarErr(false);
+  }, [data.avatarUrl]);
   return (
     <>
       <div className="banner">
-        {data.bannerUrl && <img alt="Capa" src={data.bannerUrl} />}
+        {data.bannerUrl && !bannerErr && (
+          <img
+            alt="Capa"
+            src={data.bannerUrl}
+            onError={() => setBannerErr(true)}
+          />
+        )}
       </div>
       <div className="initial">
-        {data.avatarUrl ? (
-          <img alt="Foto de perfil" src={data.avatarUrl} />
+        {data.avatarUrl && !avatarErr ? (
+          <img
+            alt="Foto de perfil"
+            src={data.avatarUrl}
+            onError={() => setAvatarErr(true)}
+          />
         ) : (
           name?.[0]?.toUpperCase() || "L"
         )}
@@ -133,12 +159,26 @@ export function Portrait({ data, name }) {
   );
 }
 async function resize(file, banner) {
+  const mimeType = String(file.type || "").toLowerCase();
+  const fileName = String(file.name || "");
+  const isSvg = mimeType === "image/svg+xml" || /\.svg$/i.test(fileName);
+  const allowedByMime = ALLOWED_IMAGE_MIMES.has(mimeType);
+  const allowedByExt = !mimeType && ALLOWED_IMAGE_EXT.test(fileName);
+  if (isSvg || (!allowedByMime && !allowedByExt)) {
+    throw Error("Formato não suportado. Envie uma imagem JPG, PNG ou WebP.");
+  }
   if (file.size > 16000000) throw Error("Selecione uma foto de até 16 MB.");
   const img = new Image(),
     url = URL.createObjectURL(file);
   try {
     img.src = url;
-    await img.decode();
+    try {
+      await img.decode();
+    } catch {
+      throw Error(
+        "Não foi possível abrir esta imagem. Envie um arquivo JPG, PNG ou WebP válido.",
+      );
+    }
     const maxW = banner ? 1280 : 512;
     const minW = banner ? 640 : 256;
     const w = Math.min(maxW, Math.max(minW, img.width || maxW));
@@ -190,10 +230,11 @@ export function Editor({ form, change, user, commit }) {
             {k === "avatar" ? "Escolher foto de perfil" : "Escolher capa"}
             <input
               type="file"
-              accept="image/*"
+              accept="image/jpeg,image/png,image/webp"
               disabled={busy}
               onChange={async (e) => {
-                const file = e.target.files?.[0];
+                const inputEl = e.target;
+                const file = inputEl.files?.[0];
                 if (!file) return;
                 B(true);
                 M("");
@@ -201,11 +242,14 @@ export function Editor({ form, change, user, commit }) {
                   const url = await resize(file, k === "banner");
                   change((f) => ({ ...f, [k + "Url"]: url }));
                 } catch (err) {
-                  M(
-                    err?.message ||
-                      "Não foi possível abrir a foto. Tente um JPG, PNG ou WebP de até 16 MB.",
-                  );
+                  const raw = String(err?.message || "");
+                  const friendly =
+                    raw && !/decode|source image|failed to/i.test(raw)
+                      ? raw
+                      : "Não foi possível abrir a foto. Envie um arquivo JPG, PNG ou WebP de até 16 MB.";
+                  M(friendly);
                 } finally {
+                  inputEl.value = "";
                   B(false);
                 }
               }}
@@ -213,16 +257,37 @@ export function Editor({ form, change, user, commit }) {
           </label>
         ))}
       </section>
-      {["name", "place", "description"].map((k, i) => (
-        <label key={k}>
-          {["Nome de exibição", "Localização", "Biografia"][i]}
-          <input
-            maxLength={[80, 120, 500][i]}
-            value={form[k] || ""}
-            onChange={(e) => change({ ...form, [k]: e.target.value })}
-          />
-        </label>
-      ))}
+      {[
+        ["name", "Nome de exibição", 80, false],
+        ["place", "Localização", 120, false],
+        ["description", "Biografia", 500, true],
+      ].map(([k, label, max, multiline]) => {
+        const val = form[k] || "";
+        return (
+          <label key={k}>
+            <span className="ends">
+              <span>{label}</span>
+              <small>
+                {val.length}/{max}
+              </small>
+            </span>
+            {multiline ? (
+              <textarea
+                rows={4}
+                maxLength={max}
+                value={val}
+                onChange={(e) => change({ ...form, [k]: e.target.value })}
+              />
+            ) : (
+              <input
+                maxLength={max}
+                value={val}
+                onChange={(e) => change({ ...form, [k]: e.target.value })}
+              />
+            )}
+          </label>
+        );
+      })}
       <small>
         {user
           ? "Os dados de texto são salvos primeiro; foto e capa são enviadas de forma independente."

@@ -60,9 +60,100 @@ type WorkGroup struct {
 	Candidates      []models.Book
 }
 
+// SanitizeDisplayText removes C0/C1 control characters (such as MARC-8 \u0098 SOS / \u009c ST),
+// replacement characters, and collapses redundant whitespace for clean UI rendering.
+func SanitizeDisplayText(s string) string {
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lastSpace := true
+	for _, r := range s {
+		if r == '\uFFFD' || unicode.IsControl(r) {
+			if (r == '\n' || r == '\r' || r == '\t') && !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		if unicode.IsSpace(r) {
+			if !lastSpace {
+				b.WriteByte(' ')
+				lastSpace = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastSpace = false
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// LooksEnglishProse heuristically detects English prose snippets (such as Open Library
+// Penguin Classics first_sentence entries) so they don't overwrite or pollute PT-BR books.
+func LooksEnglishProse(s string) bool {
+	norm := " " + NormalizeText(s) + " "
+	if len(norm) < 20 {
+		return false
+	}
+	enHits := 0
+	for _, tok := range []string{" the ", " and ", " was ", " were ", " with ", " from ", " that ", " this ", " which ", " into ", " evening ", " morning ", " young ", " neighborhood ", " coming ", " whom ", " about ", " their ", " there "} {
+		if strings.Contains(norm, tok) {
+			enHits++
+		}
+	}
+	ptHits := 0
+	for _, tok := range []string{" que ", " uma ", " para ", " com ", " por ", " nao ", " dos ", " das ", " pelo ", " pela ", " sobre ", " historia ", " livro ", " vida ", " mundo "} {
+		if strings.Contains(norm, tok) {
+			ptHits++
+		}
+	}
+	return enHits >= 2 && enHits > ptHits
+}
+
+// InferWorkLanguage prevents multi-language Open Library work documents (whose language
+// list includes every translation, e.g. ["eng", "por", "fre"]) from tagging clearly
+// English/French/Spanish titles like "The Hobbit" or "Le petit prince" as Portuguese.
+func InferWorkLanguage(title string, rawLangs []string, preferPT bool) string {
+	cleanTitle := SanitizeDisplayText(title)
+	lowerTitle := strings.ToLower(cleanTitle)
+
+	if strings.HasPrefix(lowerTitle, "the ") {
+		return "en"
+	}
+	if strings.HasPrefix(lowerTitle, "le ") || strings.HasPrefix(lowerTitle, "les ") {
+		return "fr"
+	}
+	if strings.HasPrefix(lowerTitle, "el ") || strings.HasPrefix(lowerTitle, "los ") || strings.HasPrefix(lowerTitle, "las ") {
+		return "es"
+	}
+	if strings.HasPrefix(lowerTitle, "der ") || strings.HasPrefix(lowerTitle, "die ") || strings.HasPrefix(lowerTitle, "das ") {
+		return "de"
+	}
+
+	var first string
+	for _, rl := range rawLangs {
+		nl := NormalizeLanguage(rl)
+		if nl == "pt" || nl == "pt-BR" {
+			return nl
+		}
+		if first == "" && nl != "" {
+			first = nl
+		}
+	}
+	if first != "" {
+		return first
+	}
+	if preferPT {
+		return "pt"
+	}
+	return ""
+}
+
 // NormalizeText removes accents/diacritics, punctuation, lowercases, and collapses whitespace.
 func NormalizeText(s string) string {
-	decomposed := norm.NFD.String(strings.TrimSpace(s))
+	decomposed := norm.NFD.String(SanitizeDisplayText(s))
 	var b strings.Builder
 	b.Grow(len(decomposed))
 	lastSpace := true
@@ -84,7 +175,7 @@ func NormalizeText(s string) string {
 // NormalizeTitleForWork normalizes a book title for work-level grouping, stripping subtitles
 // (after ':', ' - ', or '(' when base title is substantial) and leading articles.
 func NormalizeTitleForWork(title string) string {
-	base := strings.TrimSpace(title)
+	base := SanitizeDisplayText(title)
 	for _, sep := range []string{":", " - ", " – ", " — ", " ("} {
 		if idx := strings.Index(base, sep); idx >= 4 {
 			candidate := strings.TrimSpace(base[:idx])
@@ -155,7 +246,7 @@ func CleanAuthors(authors []string) []string {
 	out := make([]string, 0, len(authors))
 	seen := map[string]bool{}
 	for _, raw := range authors {
-		trimmed := strings.TrimSpace(raw)
+		trimmed := SanitizeDisplayText(raw)
 		normAuthor := NormalizeText(trimmed)
 		if invalidAuthorTokens[normAuthor] || seen[normAuthor] {
 			continue
@@ -180,6 +271,9 @@ func HasValidCoverURL(raw *string) bool {
 	}
 	lower := strings.ToLower(trimmed)
 	if !strings.HasPrefix(lower, "https://") && !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "/uploads/") {
+		return false
+	}
+	if strings.HasPrefix(lower, "http://localhost") || strings.HasPrefix(lower, "http://127.0.0.1") {
 		return false
 	}
 	for _, pattern := range placeholderCoverPatterns {
@@ -351,13 +445,31 @@ func GroupByWork(candidates []models.Book, query string) []WorkGroup {
 	}
 
 	for _, raw := range candidates {
-		if strings.TrimSpace(raw.Title) == "" {
+		cleanTitle := SanitizeDisplayText(raw.Title)
+		if cleanTitle == "" {
 			continue
 		}
 		b := raw
+		b.Title = cleanTitle
 		b.Authors = CleanAuthors(b.Authors)
+		if b.Publisher != nil {
+			pub := SanitizeDisplayText(*b.Publisher)
+			if pub != "" {
+				b.Publisher = &pub
+			} else {
+				b.Publisher = nil
+			}
+		}
+		if b.Description != nil {
+			desc := SanitizeDisplayText(*b.Description)
+			if desc != "" {
+				b.Description = &desc
+			} else {
+				b.Description = nil
+			}
+		}
 		if b.Language != nil {
-			nl := NormalizeLanguage(*b.Language)
+			nl := InferWorkLanguage(b.Title, []string{*b.Language}, false)
 			if nl != "" {
 				b.Language = &nl
 			} else {
@@ -438,16 +550,26 @@ func GroupByWork(candidates []models.Book, query string) []WorkGroup {
 		g.Candidates = deduped
 		canonical := g.Candidates[0]
 
-		// Preserve user-uploaded cover and enrich missing non-breaking fields from siblings
+		// Preserve user-uploaded cover and enrich missing non-breaking fields from siblings.
+		// Prefer Portuguese descriptions over English prose (e.g., avoid Penguin Classics EN blurb on PT-BR classics).
+		canonicalDescIsEN := canonical.Description != nil && LooksEnglishProse(*canonical.Description)
 		for _, cand := range g.Candidates {
 			if cand.CoverSource != nil && *cand.CoverSource == "upload" && HasValidCoverURL(cand.CoverURL) {
 				canonical.CoverURL = cand.CoverURL
 				canonical.CoverStoragePath = cand.CoverStoragePath
 				canonical.CoverSource = cand.CoverSource
 			}
-			if (canonical.Description == nil || strings.TrimSpace(*canonical.Description) == "") &&
-				cand.Description != nil && strings.TrimSpace(*cand.Description) != "" {
-				canonical.Description = cand.Description
+			if cand.Description != nil && strings.TrimSpace(*cand.Description) != "" {
+				candIsEN := LooksEnglishProse(*cand.Description)
+				if canonical.Description == nil || strings.TrimSpace(*canonical.Description) == "" {
+					if !IsPortuguese(canonical.Language) || !candIsEN {
+						canonical.Description = cand.Description
+						canonicalDescIsEN = candIsEN
+					}
+				} else if canonicalDescIsEN && !candIsEN {
+					canonical.Description = cand.Description
+					canonicalDescIsEN = false
+				}
 			}
 			if canonical.PageCount == nil && cand.PageCount != nil && *cand.PageCount > 0 {
 				canonical.PageCount = cand.PageCount
@@ -488,12 +610,27 @@ func GroupByWork(candidates []models.Book, query string) []WorkGroup {
 		}
 		return 4
 	}
+	effectiveRank := func(g WorkGroup) int {
+		edBoost := g.Canonical.EditionsCount - 1
+		if edBoost < 0 {
+			edBoost = 0
+		}
+		if edBoost > 3 {
+			edBoost = 3
+		}
+		return g.BestScore + edBoost
+	}
 
 	sort.SliceStable(out, func(i, j int) bool {
 		ri := relevance(out[i])
 		rj := relevance(out[j])
 		if ri != rj {
 			return ri < rj
+		}
+		ei := effectiveRank(out[i])
+		ej := effectiveRank(out[j])
+		if ei != ej {
+			return ei > ej
 		}
 		if out[i].BestScore != out[j].BestScore {
 			return out[i].BestScore > out[j].BestScore
@@ -529,7 +666,7 @@ func bookToEdition(bookID string, b models.Book, isDefault bool) models.BookEdit
 	author := strings.Join(cleanAuthors, ", ")
 	var lang *string
 	if b.Language != nil {
-		nl := NormalizeLanguage(*b.Language)
+		nl := InferWorkLanguage(b.Title, []string{*b.Language}, false)
 		if nl != "" {
 			lang = &nl
 		}
@@ -537,7 +674,7 @@ func bookToEdition(bookID string, b models.Book, isDefault bool) models.BookEdit
 	return models.BookEdition{
 		BookID:           bookID,
 		ExternalAPIID:    b.ExternalAPIID,
-		Title:            strings.TrimSpace(b.Title),
+		Title:            SanitizeDisplayText(b.Title),
 		Author:           author,
 		ISBN:             b.ISBN,
 		ISBN13:           b.ISBN13,

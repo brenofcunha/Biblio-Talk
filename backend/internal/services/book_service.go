@@ -29,22 +29,107 @@ type BackfillReport struct {
 	EditionsCreated int
 }
 
+type cachedExternalSearch struct {
+	books     []models.Book
+	expiresAt time.Time
+}
+
 type BookService struct {
-	books   *repositories.BookRepository
-	storage *SupabaseStorageService
-	http    *http.Client
-	openURL string
-	gbURL   string
-	gbKey   string
+	books              *repositories.BookRepository
+	storage            *SupabaseStorageService
+	http               *http.Client
+	openURL            string
+	gbURL              string
+	gbKey              string
+	cacheMu            sync.RWMutex
+	extCache           map[string]cachedExternalSearch
+	gbRateLimitedUntil time.Time
+	healSem            chan struct{}
 }
 
 func NewBookService(books *repositories.BookRepository, openURL, gbURL, gbKey string) *BookService {
-	return &BookService{books: books, http: &http.Client{Timeout: 6 * time.Second}, openURL: openURL, gbURL: gbURL, gbKey: gbKey}
+	return &BookService{
+		books:    books,
+		http:     &http.Client{Timeout: 3500 * time.Millisecond},
+		openURL:  openURL,
+		gbURL:    gbURL,
+		gbKey:    gbKey,
+		extCache: make(map[string]cachedExternalSearch),
+		healSem:  make(chan struct{}, 2),
+	}
 }
 
 func (s *BookService) WithStorage(storage *SupabaseStorageService) *BookService {
 	s.storage = storage
 	return s
+}
+
+func (s *BookService) isGoogleBooksRateLimited() bool {
+	s.cacheMu.RLock()
+	until := s.gbRateLimitedUntil
+	s.cacheMu.RUnlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+func (s *BookService) markGoogleBooksRateLimited(d time.Duration) {
+	s.cacheMu.Lock()
+	s.gbRateLimitedUntil = time.Now().Add(d)
+	s.cacheMu.Unlock()
+}
+
+func (s *BookService) getCachedExternal(key string) ([]models.Book, bool) {
+	s.cacheMu.RLock()
+	entry, ok := s.extCache[key]
+	s.cacheMu.RUnlock()
+	if !ok || time.Now().After(entry.expiresAt) {
+		return nil, false
+	}
+	cp := make([]models.Book, len(entry.books))
+	copy(cp, entry.books)
+	return cp, true
+}
+
+func (s *BookService) setCachedExternal(key string, books []models.Book) {
+	cp := make([]models.Book, len(books))
+	copy(cp, books)
+	s.cacheMu.Lock()
+	if s.extCache == nil {
+		s.extCache = make(map[string]cachedExternalSearch)
+	}
+	if len(s.extCache) >= 256 {
+		now := time.Now()
+		for k, v := range s.extCache {
+			if now.After(v.expiresAt) {
+				delete(s.extCache, k)
+			}
+		}
+		if len(s.extCache) >= 256 {
+			s.extCache = make(map[string]cachedExternalSearch)
+		}
+	}
+	s.extCache[key] = cachedExternalSearch{books: cp, expiresAt: time.Now().Add(5 * time.Minute)}
+	s.cacheMu.Unlock()
+}
+
+func (s *BookService) healBookCoverAsync(book *models.Book) {
+	if book == nil || s.storage == nil || !s.needsCoverHeal(book) {
+		return
+	}
+	if s.healSem == nil {
+		return
+	}
+	select {
+	case s.healSem <- struct{}{}:
+		cp := *book
+		go func() {
+			defer func() { <-s.healSem }()
+			bgCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			_ = s.ensureReliableCover(bgCtx, &cp)
+		}()
+	default:
+		// Background cover mirroring saturated; skip without blocking search response
+	}
 }
 
 // Search implements the Work -> Editions model: combines local and PT-prioritized external results,
@@ -73,7 +158,9 @@ func (s *BookService) Search(ctx context.Context, query string, limit int) ([]mo
 	combined = append(combined, local...)
 
 	if needExternal {
-		external, extErr := s.searchExternalRanked(ctx, query, limit)
+		extCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		external, extErr := s.searchExternalRanked(extCtx, query, limit)
+		cancel()
 		if extErr == nil {
 			combined = append(combined, external...)
 		} else if len(local) == 0 {
@@ -99,6 +186,7 @@ func (s *BookService) Search(ctx context.Context, query string, limit int) ([]mo
 
 func (s *BookService) persistWorkGroup(ctx context.Context, g WorkGroup) (*models.Book, error) {
 	canonical := g.Canonical
+	canonical.Title = SanitizeDisplayText(canonical.Title)
 	canonical.Authors = CleanAuthors(canonical.Authors)
 	if !HasValidCoverURL(canonical.CoverURL) {
 		canonical.CoverURL = nil
@@ -113,15 +201,15 @@ func (s *BookService) persistWorkGroup(ctx context.Context, g WorkGroup) (*model
 	if g.ExistingLocalID != "" {
 		saved, err = s.books.UpdateBookMetadata(ctx, g.ExistingLocalID, canonical)
 	} else {
-		s.enrichMissingCover(ctx, &canonical)
 		saved, err = s.books.UpsertByExternalID(ctx, canonical)
 	}
 	if err != nil {
 		return nil, err
 	}
 
+	// Mirror covers asynchronously so Search() stays fast (< 1.5s) instead of blocking on Storage uploads.
 	if s.needsCoverHeal(saved) {
-		saved = s.ensureReliableCover(ctx, saved)
+		s.healBookCoverAsync(saved)
 	}
 
 	// Persist canonical edition as default and up to 7 alternate editions for "Outras edições"
@@ -643,6 +731,11 @@ func (s *BookService) searchExternalRanked(ctx context.Context, query string, li
 		fetchLimit = 20
 	}
 
+	cacheKey := NormalizeText(query) + "|" + strconv.Itoa(fetchLimit)
+	if cached, ok := s.getCachedExternal(cacheKey); ok {
+		return cached, nil
+	}
+
 	var (
 		gbPT, olPT       []models.Book
 		gbPTErr, olPTErr error
@@ -672,7 +765,7 @@ func (s *BookService) searchExternalRanked(ctx context.Context, query string, li
 	}
 
 	// Controlled fallback: if Portuguese-restricted search yielded no strong match, query unrestricted.
-	if !hasStrongPT {
+	if !hasStrongPT && ctx.Err() == nil {
 		fallbackLimit := limit
 		if fallbackLimit < 6 {
 			fallbackLimit = 6
@@ -704,6 +797,9 @@ func (s *BookService) searchExternalRanked(ctx context.Context, query string, li
 		}
 	}
 
+	if len(out) > 0 {
+		s.setCachedExternal(cacheKey, out)
+	}
 	return out, nil
 }
 
@@ -752,13 +848,22 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 	}
 	out := make([]models.Book, 0, len(payload.Docs))
 	for _, d := range payload.Docs {
-		if strings.TrimSpace(d.Title) == "" {
+		cleanTitle := SanitizeDisplayText(d.Title)
+		if cleanTitle == "" {
 			continue
 		}
+		var lang *string
+		if inferred := InferWorkLanguage(cleanTitle, d.Language, preferPT); inferred != "" {
+			v := inferred
+			lang = &v
+		}
 		var description *string
-		if len(d.FirstSentence) > 0 && strings.TrimSpace(d.FirstSentence[0]) != "" {
-			desc := strings.TrimSpace(d.FirstSentence[0])
-			description = &desc
+		if len(d.FirstSentence) > 0 {
+			desc := SanitizeDisplayText(d.FirstSentence[0])
+			// Avoid attaching English Penguin Classics first_sentence snippets to Portuguese works
+			if desc != "" && (!IsPortuguese(lang) || !LooksEnglishProse(desc)) {
+				description = &desc
+			}
 		}
 		var isbn *string
 		if len(d.ISBN) > 0 && strings.TrimSpace(d.ISBN[0]) != "" {
@@ -767,9 +872,11 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 		}
 		isbn13 := extractISBN13(d.ISBN)
 		var publisher *string
-		if len(d.Publisher) > 0 && strings.TrimSpace(d.Publisher[0]) != "" {
-			v := strings.TrimSpace(d.Publisher[0])
-			publisher = &v
+		if len(d.Publisher) > 0 {
+			v := SanitizeDisplayText(d.Publisher[0])
+			if v != "" {
+				publisher = &v
+			}
 		}
 		var year *int
 		if d.FirstPublish > 0 {
@@ -781,31 +888,11 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 			p := d.PageMedian
 			pageCount = &p
 		}
-		var lang *string
-		for _, rawLang := range d.Language {
-			nl := NormalizeLanguage(rawLang)
-			if nl == "pt" || nl == "pt-BR" {
-				lang = &nl
-				break
-			}
-			if lang == nil && nl != "" {
-				v := nl
-				lang = &v
-			}
-		}
-		if lang == nil && preferPT {
-			pt := "pt"
-			lang = &pt
-		}
 		var cover *string
 		var coverSource *string
+		// Only attach Open Library cover when cover_i is present; speculative /b/isbn/ URLs frequently 404.
 		if d.CoverID > 0 {
 			cu := fmt.Sprintf("https://covers.openlibrary.org/b/id/%d-L.jpg", d.CoverID)
-			src := "openlibrary"
-			cover = &cu
-			coverSource = &src
-		} else if isbn13 != nil {
-			cu := fmt.Sprintf("https://covers.openlibrary.org/b/isbn/%s-L.jpg?default=false", *isbn13)
 			src := "openlibrary"
 			cover = &cu
 			coverSource = &src
@@ -813,7 +900,7 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 		ext := d.Key
 		out = append(out, models.Book{
 			ExternalAPIID: &ext,
-			Title:         strings.TrimSpace(d.Title),
+			Title:         cleanTitle,
 			Authors:       CleanAuthors(d.AuthorName),
 			Description:   description,
 			ISBN:          isbn,
@@ -831,7 +918,7 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 }
 
 func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit int, langRestrict string) ([]models.Book, error) {
-	if strings.TrimSpace(s.gbURL) == "" {
+	if strings.TrimSpace(s.gbURL) == "" || s.isGoogleBooksRateLimited() {
 		return nil, nil
 	}
 	u := fmt.Sprintf("%s/volumes?q=%s&maxResults=%d", strings.TrimRight(s.gbURL, "/"), url.QueryEscape(strings.TrimSpace(query)), limit)
@@ -850,6 +937,10 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusTooManyRequests {
+		s.markGoogleBooksRateLimited(2 * time.Minute)
+		return nil, fmt.Errorf("google books rate-limited (429)")
+	}
 	if resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("google books indisponível (%d)", resp.StatusCode)
 	}
@@ -882,12 +973,12 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 	out := make([]models.Book, 0, len(payload.Items))
 	for _, item := range payload.Items {
 		vi := item.VolumeInfo
-		if strings.TrimSpace(vi.Title) == "" {
+		cleanTitle := SanitizeDisplayText(vi.Title)
+		if cleanTitle == "" {
 			continue
 		}
 		var description *string
-		if strings.TrimSpace(vi.Description) != "" {
-			desc := strings.TrimSpace(vi.Description)
+		if desc := SanitizeDisplayText(vi.Description); desc != "" {
 			description = &desc
 		}
 		var year *int
@@ -912,8 +1003,7 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		}
 		isbn13 := extractISBN13(isbnCandidates)
 		var publisher *string
-		if strings.TrimSpace(vi.Publisher) != "" {
-			pub := strings.TrimSpace(vi.Publisher)
+		if pub := SanitizeDisplayText(vi.Publisher); pub != "" {
 			publisher = &pub
 		}
 		var lang *string
@@ -937,7 +1027,7 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		ext := item.ID
 		out = append(out, models.Book{
 			ExternalAPIID: &ext,
-			Title:         strings.TrimSpace(vi.Title),
+			Title:         cleanTitle,
 			Authors:       CleanAuthors(vi.Authors),
 			Description:   description,
 			ISBN:          isbn,

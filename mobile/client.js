@@ -1,8 +1,25 @@
 import { dedupeBooksByWork } from "./model";
 
 export const server = "/api/v1";
+const SESSION_HINT_KEY = "lume.session.active";
 let token = "";
 let refreshInFlight = null;
+
+function hasSessionHint() {
+  try {
+    return typeof window !== "undefined" && window.localStorage?.getItem(SESSION_HINT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function setSessionHint(active) {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (active) window.localStorage.setItem(SESSION_HINT_KEY, "1");
+    else window.localStorage.removeItem(SESSION_HINT_KEY);
+  } catch {}
+}
 
 async function tryRefresh() {
   if (typeof window !== "undefined" && "ReactNativeWebView" in window)
@@ -15,10 +32,17 @@ async function tryRefresh() {
         headers: { "X-Lume": "1", "Content-Type": "application/json" },
         credentials: "same-origin",
       });
-      if (!r.ok) return null;
+      if (!r.ok) {
+        setSessionHint(false);
+        return null;
+      }
       const j = await r.json();
-      if (!j?.success || !j.data?.token || !j.data?.user?.id) return null;
+      if (!j?.success || !j.data?.token || !j.data?.user?.id) {
+        setSessionHint(false);
+        return null;
+      }
       token = j.data.token;
+      setSessionHint(true);
       return j.data.user;
     } catch {
       return null;
@@ -30,6 +54,7 @@ async function tryRefresh() {
 }
 
 export async function restoreSession() {
+  if (!hasSessionHint()) return null;
   return tryRefresh();
 }
 
@@ -74,6 +99,7 @@ export async function request(path, opts = {}, retried = false) {
   }
   if (r.status === 401 && active && active === token && !isAuthPath) {
     token = "";
+    setSessionHint(false);
     window.dispatchEvent(new Event("expired"));
     throw Error("Sessão expirada. Entre novamente.");
   }
@@ -98,12 +124,14 @@ export async function login(email, password) {
   });
   if (!d?.token || !d.user?.id) throw Error("Resposta de login inválida.");
   token = d.token;
+  setSessionHint(true);
   return d.user;
 }
 
 export async function logout() {
   const pending = request("/auth/logout", { method: "POST" });
   token = "";
+  setSessionHint(false);
   try {
     await pending;
   } catch {}
@@ -135,18 +163,30 @@ export async function selectShelfEdition(bookId, editionId) {
 }
 
 export async function discover(q, signal, partial) {
-  const base = search(q, signal).then((rows) => {
-    const cleaned = dedupeBooksByWork(rows || [], q);
-    if (!signal.aborted && cleaned.length) partial?.(cleaned);
-    return cleaned;
-  });
-  if (q.length < 3) return base;
-  const [local, extra] = await Promise.allSettled([
-    base,
-    request("/catalog?q=" + encodeURIComponent(q), { signal }),
-  ]);
-  if (local.status === "rejected" && !extra.value?.length) throw local.reason;
-  const localRows = local.status === "fulfilled" ? local.value || [] : [];
-  const extraRows = extra.status === "fulfilled" ? extra.value || [] : [];
-  return dedupeBooksByWork([...localRows, ...extraRows], q);
+  let localRows = [];
+  let localError = null;
+  try {
+    const rows = await search(q, signal);
+    localRows = dedupeBooksByWork(rows || [], q);
+    if (!signal.aborted && localRows.length) partial?.(localRows);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    localError = e;
+  }
+  // Backend /books/search already queries local DB + Google Books + Open Library.
+  // Only fall back to client-side /catalog when backend fails or returns sparse results (< 3),
+  // avoiding redundant browser requests and Google Books 429 rate-limit errors.
+  if (q.length < 3 || (!localError && localRows.length >= 3)) {
+    if (localError) throw localError;
+    return localRows;
+  }
+  try {
+    const extraRows =
+      (await request("/catalog?q=" + encodeURIComponent(q), { signal })) || [];
+    if (localError && !extraRows.length) throw localError;
+    return dedupeBooksByWork([...localRows, ...extraRows], q);
+  } catch (extraErr) {
+    if (localRows.length) return localRows;
+    throw localError || extraErr;
+  }
 }

@@ -53,6 +53,9 @@ import {
   User,
   Minus,
   Plus,
+  Eye,
+  EyeOff,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -65,6 +68,7 @@ import {
   cleanAuthors,
   formatLanguageBadge,
   hasValidCoverUrl,
+  sanitizeDisplayText,
   type State,
   type Screen,
   type Book,
@@ -122,8 +126,10 @@ function Lume() {
   const [user, U] = useState(null),
     [email, E] = useState(""),
     [pass, P] = useState(""),
+    [showPass, setShowPass] = useState(false),
     [error, Err] = useState(""),
     [busy, B] = useState(false);
+  const enteringRef = useRef(false);
   const [filter, F] = useState("Global"),
     [posts, Posts] = useState([]),
     [status, Status] = useState(""),
@@ -136,6 +142,7 @@ function Lume() {
     U(u);
     set(restore());
     P("");
+    setShowPass(false);
     E("");
     Err("");
     Q("");
@@ -152,8 +159,9 @@ function Lume() {
     controller.current?.abort();
   }
   async function enter() {
-    if (busy) return;
+    if (enteringRef.current || busy) return;
     if (!email.trim() || !pass) return Err("Preencha e-mail e senha.");
+    enteringRef.current = true;
     B(true);
     Err("");
     try {
@@ -163,6 +171,7 @@ function Lume() {
     } catch (e) {
       Err(e.message);
     } finally {
+      enteringRef.current = false;
       B(false);
     }
   }
@@ -380,8 +389,9 @@ function Lume() {
   const text = (v: string, size = 15, color = c.suave) => (
     <Text style={{ fontSize: size, lineHeight: size * 1.4, color }}>{v}</Text>
   );
-  const title = (v: string, size = 20) => (
+  const title = (v: string, size = 20, heading = false) => (
     <Text
+      accessibilityRole={heading ? "header" : undefined}
       style={{
         fontFamily: serif,
         fontSize: size,
@@ -401,11 +411,18 @@ function Lume() {
     gap: 10,
   };
   const input = { ...panel, color: c.texto, fontSize: 16 };
-  const btn = (v: string, onPress: () => void, outline = false) => (
+  const btn = (
+    v: string,
+    onPress: () => void,
+    outline = false,
+    disabled = false,
+  ) => (
     <Pressable
       key={v}
       accessibilityRole="button"
-      onPress={onPress}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={disabled ? undefined : onPress}
       style={({ pressed }) => ({
         borderRadius: 30,
         borderWidth: 1,
@@ -413,7 +430,7 @@ function Lume() {
         backgroundColor: outline ? "transparent" : c.verde,
         padding: 15,
         alignItems: "center",
-        opacity: pressed ? 0.7 : 1,
+        opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
       })}
     >
       <Text
@@ -618,7 +635,7 @@ function Lume() {
       >
         {cover(b)}
         <View style={{ flex: 1, gap: 2 }}>
-          {title(b.title, 18)}
+          {title(sanitizeDisplayText(b.title), 18)}
           {text(active ? "Em leitura" : authorsLabel, 13)}
           {metaParts.length > 0 && text(metaParts.join(" · "), 11, c.verde)}
         </View>
@@ -814,12 +831,13 @@ function Lume() {
           );
         return (
           <View style={{ flex: 1, justifyContent: "center", gap: 18 }}>
-            {title("Entre para continuar lendo", 28)}
+            {title("Entre para continuar lendo", 28, true)}
             {text(
               "Use sua conta do Lume ou explore o catálogo como visitante.",
             )}
             <TextInput
               style={input}
+              accessibilityLabel="E-mail"
               autoCapitalize="none"
               keyboardType="email-address"
               autoComplete="email"
@@ -828,16 +846,40 @@ function Lume() {
               placeholder="E-mail"
               placeholderTextColor={c.suave}
             />
-            <TextInput
-              style={input}
-              secureTextEntry
-              autoComplete="current-password"
-              value={pass}
-              onChangeText={P}
-              onSubmitEditing={enter}
-              placeholder="Senha"
-              placeholderTextColor={c.suave}
-            />
+            <View style={{ position: "relative", justifyContent: "center" }}>
+              <TextInput
+                style={[input, { paddingRight: 52 }]}
+                accessibilityLabel="Senha"
+                secureTextEntry={!showPass}
+                autoComplete="current-password"
+                value={pass}
+                onChangeText={P}
+                onSubmitEditing={enter}
+                placeholder="Senha"
+                placeholderTextColor={c.suave}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showPass ? "Ocultar senha" : "Mostrar senha"
+                }
+                onPress={() => setShowPass((v) => !v)}
+                style={{
+                  position: "absolute",
+                  right: 6,
+                  width: 44,
+                  height: 44,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {showPass ? (
+                  <EyeOff size={20} color={c.suave} />
+                ) : (
+                  <Eye size={20} color={c.suave} />
+                )}
+              </Pressable>
+            </View>
             {!!error && (
               <View style={{ gap: 10 }}>
                 {text(
@@ -889,7 +931,7 @@ function Lume() {
                   )}
               </View>
             )}
-            {btn(busy ? "Entrando…" : "Entrar", enter)}
+            {btn(busy ? "Entrando…" : "Entrar", enter, false, busy)}
             {!busy &&
               btn(
                 "Criar conta",
@@ -1072,16 +1114,36 @@ function Lume() {
                   ? "Abra um livro para ver sinopse, notas e resenhas."
                   : "Catálogo de demonstração · Toque para começar a ler.",
             )}
-            <TextInput
-              style={input}
-              value={query}
-              onChangeText={picking ? reviewQuery : Q}
-              autoFocus={picking}
-              placeholder="Buscar por título"
-              placeholderTextColor={c.suave}
-              returnKeyType="search"
-              onSubmitEditing={() => find()}
-            />
+            <View style={{ position: "relative", justifyContent: "center" }}>
+              <TextInput
+                style={[input, query ? { paddingRight: 50 } : null]}
+                accessibilityLabel="Buscar por título ou autor"
+                value={query}
+                onChangeText={picking ? reviewQuery : Q}
+                autoFocus={picking}
+                placeholder="Buscar por título ou autor"
+                placeholderTextColor={c.suave}
+                returnKeyType="search"
+                onSubmitEditing={() => find()}
+              />
+              {!!query && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Limpar busca"
+                  onPress={() => (picking ? reviewQuery("") : Q(""))}
+                  style={{
+                    position: "absolute",
+                    right: 6,
+                    width: 44,
+                    height: 44,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  }}
+                >
+                  <X size={18} color={c.suave} />
+                </Pressable>
+              )}
+            </View>
             {btn("Buscar", () => find())}
             {msg ? text(msg) : null}
             {results.map((b) => (
@@ -1388,11 +1450,11 @@ function Lume() {
                 12,
                 c.verde,
               )}
-              {title(titles[page]!, 31)}
+              {title(titles[page]!, 31, true)}
             </>
           ) : page !== "Acesso" ? (
             page === "Livro" ? null : (
-              title(picking ? "Buscar livro" : page, 31)
+              title(picking ? "Buscar livro" : page, 31, true)
             )
           ) : null}
           {content()}
@@ -1406,6 +1468,8 @@ function Lume() {
         </ScrollView>
         {(tab || page === "Livro") && (
           <View
+            accessibilityRole="tablist"
+            accessibilityLabel="Navegação principal"
             style={[
               panel,
               row,
@@ -1462,7 +1526,7 @@ function Lume() {
                   color={p === activeTab ? c.sobre : c.suave}
                   strokeWidth={p === activeTab ? 2.3 : 1.7}
                 />
-                {text(p, 10, p === activeTab ? c.sobre : c.suave)}
+                {text(p, 11, p === activeTab ? c.sobre : c.suave)}
               </Pressable>
             ))}
           </View>
