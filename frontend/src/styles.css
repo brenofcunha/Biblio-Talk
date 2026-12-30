@@ -216,8 +216,24 @@ body{margin:0;display:flex;flex-direction:column;align-items:center;justify-cont
 .adminDetails{font-size:12px;color:#8A9B92}
 .adminDetails summary{cursor:pointer;color:#9DB0A5;font-weight:500}
 .adminTechGrid{display:flex;flex-direction:column;gap:4px;margin-top:6px;padding:8px 10px;border-radius:10px;background:#111714;border:1px solid #24312B;overflow-wrap:anywhere}
+.adminSectionTabs{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:8px;border-bottom:1px solid #222F29}
+.adminSectionTabs .adminFilterPill{display:inline-flex;align-items:center;gap:6px}
+.adminMetricsGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.adminMetricCard{display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px;padding:16px 10px;border-radius:14px;background:#17201C;border:1px solid #27342E}
+.adminMetricCard strong{font:600 28px/1.1 Fraunces_600SemiBold,Georgia,serif;color:#8FC7A9}
+.adminMetricCard small{font-size:12px;color:#93A49B}
+.adminSearchForm{display:flex;gap:8px;align-items:center}
+.adminSearchForm input{flex:1;min-width:0;box-sizing:border-box;border-radius:12px;border:1px solid #2A3730;background:#17201C;color:#E6ECE8;padding:9px 12px;font:14px system-ui;outline:none}
+.adminSearchForm input:focus{border-color:#8FC7A9}
+.adminActionRow{display:flex;flex-wrap:wrap;gap:8px;padding-top:6px;border-top:1px solid #222F29}
+.adminBadge.is-admin{background:#233B31;color:#E8C36A;border-color:#4B6B5A}
+.adminBadge.is-ok{background:#1D3328;color:#9CD4B5;border-color:#3B6650}
+.adminBadge.is-warn{background:#332A18;color:#EBD09A;border-color:#7A622E}
+.adminDangerBtn{border-color:rgba(207,89,65,.45);color:#F3A898}
+.adminDangerBtn:hover:not(:disabled){border-color:#CF5941;color:#FFD5CC}
 @media(min-width:720px){
   .adminPanel{padding:20px}
   .adminCard{padding:16px}
+  .adminMetricsGrid{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
 
