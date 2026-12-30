@@ -185,7 +185,7 @@ func (r *AuthRepository) ResetPassword(ctx context.Context, tokenHash, passwordH
 	if err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2 WHERE id=$1`, userID, passwordHash); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE users SET password_hash=$2, email_verified_at=COALESCE(email_verified_at, now()) WHERE id=$1`, userID, passwordHash); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE auth_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {

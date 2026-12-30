@@ -775,10 +775,11 @@ function Lume() {
             <Signup
               {...{ c, mode, Mode, email, E, title, text, btn, input, Err }}
               initialToken={authTokenParam}
+              initialNotice={error}
             />
           );
         return (
-          <View style={{ flex: 1, justifyContent: "center", gap: 20 }}>
+          <View style={{ flex: 1, justifyContent: "center", gap: 18 }}>
             {title("Entre para continuar lendo", 28)}
             {text(
               "Use sua conta do Lume ou explore o catálogo como visitante.",
@@ -803,16 +804,41 @@ function Lume() {
               placeholder="Senha"
               placeholderTextColor={c.suave}
             />
-            {!!error &&
-              text(
-                error,
-                14,
-                /confirmado|redefinida|sucesso/i.test(error)
-                  ? c.verde
-                  : dark
-                    ? "#ffbba9"
-                    : "#9a301b",
-              )}
+            {!!error && (
+              <View style={{ gap: 10 }}>
+                {text(
+                  error,
+                  14,
+                  /confirmado|redefinida|sucesso/i.test(error)
+                    ? c.verde
+                    : dark
+                      ? "#ffbba9"
+                      : "#9a301b",
+                )}
+                {/não confirmado|verific/i.test(error) &&
+                  btn(
+                    "Ativar conta / reenviar confirmação",
+                    () => {
+                      P("");
+                      Err("");
+                      setAuthTokenParam("");
+                      Mode("verify");
+                    },
+                    true,
+                  )}
+                {/incorret|inválid/i.test(error) &&
+                  btn(
+                    "Recuperar conta (redefinir senha)",
+                    () => {
+                      P("");
+                      Err("");
+                      setAuthTokenParam("");
+                      Mode("reset");
+                    },
+                    true,
+                  )}
+              </View>
+            )}
             {btn(busy ? "Entrando…" : "Entrar", enter)}
             {!busy &&
               btn(
@@ -825,30 +851,17 @@ function Lume() {
                 },
                 true,
               )}
-            {!busy && (
-              <View style={{ gap: 10 }}>
-                <Pressable
-                  onPress={() => {
-                    P("");
-                    Err("");
-                    setAuthTokenParam("");
-                    Mode("reset");
-                  }}
-                >
-                  {text("Esqueci minha senha", 14, c.verde)}
-                </Pressable>
-                <Pressable
-                  onPress={() => {
-                    P("");
-                    Err("");
-                    setAuthTokenParam("");
-                    Mode("verify");
-                  }}
-                >
-                  {text("Confirmar e-mail ou reenviar link", 14, c.verde)}
-                </Pressable>
-              </View>
-            )}
+            {!busy &&
+              btn(
+                "Recuperar conta",
+                () => {
+                  P("");
+                  Err("");
+                  setAuthTokenParam("");
+                  Mode("reset");
+                },
+                true,
+              )}
             {!busy &&
               btn(
                 "Explorar sem conta",

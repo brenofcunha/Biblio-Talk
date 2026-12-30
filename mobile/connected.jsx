@@ -41,27 +41,65 @@ export function Signup({
   Err,
   c,
   initialToken = "",
+  initialNotice = "",
 }) {
   const [name, N] = useState(""),
     [pass, P] = useState(""),
+    [passConfirm, PC] = useState(""),
     [code, C] = useState(initialToken),
-    [msg, M] = useState(""),
+    [msg, M] = useState(initialNotice),
+    [isSuccessMsg, setIsSuccessMsg] = useState(false),
+    [conflict, setConflict] = useState(false),
+    [showCodeInput, setShowCodeInput] = useState(Boolean(initialToken)),
     [busy, B] = useState(false);
 
   useEffect(() => {
-    if (initialToken) C(initialToken);
+    if (initialToken) {
+      C(initialToken);
+      setShowCodeInput(true);
+    }
   }, [initialToken]);
+
+  useEffect(() => {
+    if (initialNotice) {
+      M(initialNotice);
+      setIsSuccessMsg(false);
+    }
+  }, [initialNotice]);
+
+  useEffect(() => {
+    setConflict(false);
+    if (mode !== "signup") {
+      P("");
+      PC("");
+    }
+  }, [mode]);
 
   const signup = mode === "signup";
   const reset = mode === "reset";
+  const verify = mode === "verify";
   const cleanName = normalizeUsername(name);
   const nameChanged =
     Boolean(name.trim()) && cleanName && cleanName !== name.trim();
+
+  function openRecovery(targetMode) {
+    setConflict(false);
+    M("");
+    setIsSuccessMsg(false);
+    P("");
+    PC("");
+    if (targetMode === "reset" && !initialToken) {
+      setShowCodeInput(false);
+    }
+    Mode(targetMode);
+  }
 
   async function act(kind) {
     if (busy) return;
     B(true);
     M("");
+    setIsSuccessMsg(false);
+    setConflict(false);
     try {
       if (kind === "verify") {
         let token = code.trim();
@@ -81,11 +119,14 @@ export function Signup({
         if (token) {
           if (pass.length < 8)
             throw Error("A nova senha precisa ter pelo menos 8 caracteres.");
+          if (passConfirm && pass !== passConfirm)
+            throw Error("As duas senhas não conferem.");
           await send("/auth/password/reset-confirm", {
             token,
             password: pass,
           });
           P("");
+          PC("");
           C("");
           Err("Senha redefinida com sucesso! Entre com a nova senha.");
           Mode("login");
@@ -93,13 +134,34 @@ export function Signup({
         }
         if (!email.trim()) throw Error("Informe o e-mail da sua conta.");
         await send("/auth/password/reset-request", { email: email.trim() });
-        M("Se o e-mail estiver cadastrado, enviamos o link de redefinição. Confira sua caixa de entrada e o spam.");
+        setShowCodeInput(true);
+        setIsSuccessMsg(true);
+        M(
+          "Link enviado! Verifique sua caixa de entrada e o spam. Ao clicar no link do e-mail, a tela de nova senha abrirá automaticamente (ou cole o link abaixo).",
+        );
         return;
       }
       if (!email.trim()) throw Error("Informe o e-mail.");
       if (kind === "resend") {
         await send("/auth/email/verify-request", { email: email.trim() });
-        M("Confira sua caixa de entrada e o spam.");
+        setIsSuccessMsg(true);
+        M(
+          "Se esta conta ainda estiver aguardando confirmação, enviamos um novo link. Confira sua caixa de entrada e o spam.",
+        );
+        return;
+      }
+      if (kind === "recover_both") {
+        await Promise.allSettled([
+          send("/auth/password/reset-request", { email: email.trim() }),
+          send("/auth/email/verify-request", { email: email.trim() }),
+        ]);
+        setShowCodeInput(true);
+        setIsSuccessMsg(true);
+        M(
+          "Enviamos as instruções de recuperação para " +
+            email.trim() +
+            " (redefinição de senha e ativação de e-mail, se pendente). Confira a caixa de entrada e o spam.",
+        );
         return;
       }
       if (!name.trim() || !pass) throw Error("Preencha usuário e senha.");
@@ -117,38 +179,74 @@ export function Signup({
         password: pass,
       });
       P("");
+      PC("");
       Mode("verify");
+      setIsSuccessMsg(r?.emailSent !== false);
       M(
         r?.emailSent === false
-          ? "Conta criada, mas o envio falhou. Tente reenviar."
+          ? "Conta criada, mas o envio falhou. Tente reenviar abaixo."
           : "Conta criada! Abra o link enviado ao seu e-mail para ativar o acesso (ou cole o link abaixo).",
       );
     } catch (e) {
-      M(e.message);
+      const errMsg = e?.message || "Tente novamente.";
+      M(errMsg);
+      setIsSuccessMsg(false);
+      if (
+        kind === "signup" &&
+        /cadastrado|existente|em uso|conflict/i.test(errMsg)
+      ) {
+        setConflict(true);
+      }
     } finally {
       B(false);
     }
   }
 
+  const recoveryTabs = !signup ? (
+    <View style={{ flexDirection: "row", gap: 8 }}>
+      {[
+        ["reset", "Redefinir senha"],
+        ["verify", "Ativar e-mail"],
+      ].map(([key, label]) => {
+        const active = mode === key;
+        return (
+          <Pressable
+            key={key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: active }}
+            onPress={() => openRecovery(key)}
+            style={{
+              flex: 1,
+              paddingVertical: 11,
+              paddingHorizontal: 10,
+              borderRadius: 22,
+              alignItems: "center",
+              borderWidth: 1,
+              borderColor: active ? c.verde : c.linha,
+              backgroundColor: active ? c.verde : c.card,
+            }}
+          >
+            {text(label, 14, active ? c.sobre : c.verde)}
+          </Pressable>
+        );
+      })}
+    </View>
+  ) : null;
+
   return (
     <View style={{ gap: 16 }}>
-      {title(
-        signup
-          ? "Crie sua conta"
-          : reset
-            ? "Redefinir senha"
-            : "Confirme seu e-mail",
-        28,
-      )}
+      {title(signup ? "Crie sua conta" : "Recuperar conta", 28)}
+      {recoveryTabs}
       {text(
         signup
           ? "A conta será criada no servidor do Lume."
           : reset
             ? code.trim()
-              ? "Defina sua nova senha abaixo."
-              : "Informe seu e-mail para receber o link de recuperação, ou cole o link recebido abaixo."
-            : "Abra o link do e-mail para confirmar automaticamente. Se preferir, cole o link completo abaixo.",
+              ? "Escolha uma nova senha para voltar a acessar sua conta."
+              : "Esqueceu a senha ou já tem cadastro? Informe seu e-mail para receber o link de recuperação."
+            : "Criou a conta e ainda não ativou o e-mail? Reenvie o link abaixo ou cole o link recebido.",
       )}
+
       {signup && (
         <View style={{ gap: 6 }}>
           <TextInput
@@ -169,10 +267,11 @@ export function Signup({
           )}
         </View>
       )}
+
       {(!reset || !code.trim()) && (
         <TextInput
           style={input}
-          placeholder="E-mail"
+          placeholder="E-mail da conta"
           placeholderTextColor={c.suave}
           autoCapitalize="none"
           keyboardType="email-address"
@@ -180,6 +279,7 @@ export function Signup({
           onChangeText={E}
         />
       )}
+
       {signup ? (
         <TextInput
           style={input}
@@ -193,52 +293,111 @@ export function Signup({
         />
       ) : reset ? (
         <>
-          <TextInput
-            style={input}
-            placeholder="Link ou código de redefinição (opcional)"
-            placeholderTextColor={c.suave}
-            value={code}
-            onChangeText={C}
-          />
-          {!!code.trim() && (
+          {showCodeInput && (
             <TextInput
               style={input}
-              placeholder="Nova senha (mínimo 8 caracteres)"
+              placeholder="Cole o link ou código de redefinição"
               placeholderTextColor={c.suave}
-              secureTextEntry
-              autoComplete="new-password"
-              value={pass}
-              onChangeText={P}
-              onSubmitEditing={() => act("reset")}
+              value={code}
+              onChangeText={C}
             />
+          )}
+          {!!code.trim() && (
+            <>
+              <TextInput
+                style={input}
+                placeholder="Nova senha (mínimo 8 caracteres)"
+                placeholderTextColor={c.suave}
+                secureTextEntry
+                autoComplete="new-password"
+                value={pass}
+                onChangeText={P}
+              />
+              <TextInput
+                style={input}
+                placeholder="Confirmar nova senha"
+                placeholderTextColor={c.suave}
+                secureTextEntry
+                autoComplete="new-password"
+                value={passConfirm}
+                onChangeText={PC}
+                onSubmitEditing={() => act("reset")}
+              />
+            </>
           )}
         </>
       ) : (
         <TextInput
           style={input}
-          placeholder="Link de confirmação"
+          placeholder="Link de confirmação recebido por e-mail"
           placeholderTextColor={c.suave}
           value={code}
           onChangeText={C}
           onSubmitEditing={() => act("verify")}
         />
       )}
-      {!!msg && text(msg, 15, c.texto)}
+
+      {!!msg && text(msg, 14, isSuccessMsg ? c.verde : c.texto)}
+
+      {conflict && (
+        <View
+          style={{
+            borderRadius: 20,
+            padding: 16,
+            backgroundColor: c.card,
+            borderWidth: 1,
+            borderColor: c.verde,
+            gap: 10,
+          }}
+        >
+          {title("Esta conta já existe", 18)}
+          {text(
+            "Você pode recuperar o acesso imediatamente redefinindo a senha ou reenviando a confirmação para este e-mail.",
+            14,
+          )}
+          {btn("Recuperar minha conta", () => openRecovery("reset"))}
+          {btn("Ativar / reenviar confirmação", () => openRecovery("verify"), true)}
+          {btn("Voltar e entrar com este e-mail", () => {
+            Err("");
+            Mode("login");
+          }, true)}
+        </View>
+      )}
+
       {busy ? (
         text("Aguarde…")
       ) : (
         <>
-          {btn(
-            signup
-              ? "Cadastrar"
-              : reset
-                ? code.trim()
-                  ? "Salvar nova senha"
-                  : "Enviar link de recuperação"
-                : "Confirmar e-mail",
-            () => act(mode),
-          )}
-          {!signup && !reset && btn("Reenviar link", () => act("resend"), true)}
+          {signup
+            ? !conflict && btn("Cadastrar", () => act("signup"))
+            : reset
+              ? code.trim()
+                ? btn("Salvar nova senha", () => act("reset"))
+                : (
+                  <>
+                    {btn("Enviar link de recuperação", () => act("reset"))}
+                    {btn(
+                      "Enviar recuperação + confirmação de e-mail",
+                      () => act("recover_both"),
+                      true,
+                    )}
+                    {!showCodeInput && (
+                      <Pressable onPress={() => setShowCodeInput(true)}>
+                        {text("Já recebi o link ou código", 14, c.verde)}
+                      </Pressable>
+                    )}
+                  </>
+                )
+              : (
+                <>
+                  {code.trim()
+                    ? btn("Confirmar e-mail agora", () => act("verify"))
+                    : btn("Reenviar link de confirmação", () => act("resend"))}
+                  {code.trim()
+                    ? btn("Reenviar link de confirmação", () => act("resend"), true)
+                    : null}
+                </>
+              )}
           {btn("Voltar ao login", () => Mode("login"), true)}
         </>
       )}
