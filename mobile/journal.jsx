@@ -1,14 +1,22 @@
 import { Portrait, Network, Editor } from "./social";
 import React, { useState, useEffect } from "react";
 import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
-import { request } from "./client";
+import { request, getBookEditions, selectShelfEdition } from "./client";
 const codes = {
   "Quero ler": "tbr",
   Lendo: "reading",
   Lido: "read",
   Abandonado: "abandoned",
 };
-import { toggle, progress } from "./model";
+import {
+  toggle,
+  progress,
+  applyEditionToBook,
+  cleanAuthors,
+  formatLanguageBadge,
+  hasValidCoverUrl,
+  normalizeLanguage,
+} from "./model";
 const labels = [
   "Quero ler",
   "Lendo",
@@ -45,6 +53,10 @@ export function useJournal({
   }, [user, page, rev]);
   const [selected, pick] = useState(null),
     [data, setData] = useState(null),
+    [editions, setEditions] = useState([]),
+    [editionsLoading, setEditionsLoading] = useState(false),
+    [editionSaving, setEditionSaving] = useState(false),
+    [editionNotice, setEditionNotice] = useState(""),
     [error, err] = useState(""),
     [section, tab] = useState("Estante"),
     [filter, F] = useState("Quero ler"),
@@ -76,6 +88,8 @@ export function useJournal({
   useEffect(() => {
     pick(null);
     setData(null);
+    setEditions([]);
+    setEditionNotice("");
     tab("Estante");
     F("Quero ler");
     write("");
@@ -95,22 +109,46 @@ export function useJournal({
     let t = setInterval(() => clock(Date.now()), 1000);
     return () => clearInterval(t);
   }, [start]);
+  const selectedId = selected?.id;
   useEffect(() => {
-    if (!selected || selected.id.startsWith("demo-")) return;
+    if (!selectedId) return;
+    if (selectedId.startsWith("demo-")) {
+      setEditions(selected?.editions || []);
+      setEditionsLoading(false);
+      return;
+    }
     const ac = new AbortController();
-    request("/books/" + encodeURIComponent(selected.id), { signal: ac.signal })
+    setEditionsLoading(true);
+    request("/books/" + encodeURIComponent(selectedId), { signal: ac.signal })
       .then((d) => {
-        if (!ac.signal.aborted) setData(d);
+        if (!ac.signal.aborted) {
+          setData(d);
+          if (Array.isArray(d?.editions) && d.editions.length) {
+            setEditions(d.editions);
+          }
+        }
       })
       .catch((e) => {
         if (!ac.signal.aborted) err(e.message);
       });
+    getBookEditions(selectedId, ac.signal)
+      .then((list) => {
+        if (!ac.signal.aborted && Array.isArray(list)) {
+          setEditions(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ac.signal.aborted) setEditionsLoading(false);
+      });
     return () => ac.abort();
-  }, [selected]);
+  }, [selectedId]);
   function open(b) {
     if (!b?.id) return;
     pick(b);
     setData(null);
+    setEditions(Array.isArray(b.editions) ? b.editions : []);
+    setEditionNotice("");
     err("");
     write("");
     N("");
@@ -140,8 +178,14 @@ export function useJournal({
       );
       return (entries || []).map((e) => ({
         status: label,
+        editionId: e.editionId || e.edition?.id || null,
+        edition: e.edition || null,
         book: e.book?.title
-          ? { ...e.book, id: e.bookId || e.book.id }
+          ? {
+              ...e.book,
+              id: e.bookId || e.book.id,
+              selectedEditionId: e.editionId || e.edition?.id || null,
+            }
           : { id: e.bookId, title: "Carregando…", authors: [] },
       }));
     });
@@ -162,7 +206,7 @@ export function useJournal({
             let book;
             try {
               const d = await request("/books/" + encodeURIComponent(id), opts);
-              book = { ...(d.book || d), id };
+              book = applyEditionToBook({ ...(d.book || d), id }, e.edition);
             } catch {
               book = { ...e.book, title: "Livro indisponível" };
             }
@@ -183,7 +227,11 @@ export function useJournal({
       try {
         await request("/shelf/", {
           method: "PUT",
-          body: JSON.stringify({ bookId: b.id, status: codes[v] }),
+          body: JSON.stringify({
+            bookId: b.id,
+            status: codes[v],
+            ...(b.selectedEditionId ? { editionId: b.selectedEditionId } : {}),
+          }),
         });
       } catch (e) {
         if (owner.current === user) warn(e.message);
@@ -192,9 +240,66 @@ export function useJournal({
         if (owner.current === user) wait(false);
       }
       if (owner.current !== user) return;
-      cache((old) => ({ ...old, [b.id]: { book: b, status: v } }));
+      cache((old) => ({
+        ...old,
+        [b.id]: {
+          ...old[b.id],
+          book: b,
+          status: v,
+          editionId: b.selectedEditionId || old[b.id]?.editionId || null,
+        },
+      }));
     }
     move(b, v);
+  }
+  async function chooseEdition(b, ed) {
+    if (!b?.id || !ed?.id || editionSaving) return;
+    setEditionNotice("");
+    const updatedBook = applyEditionToBook(b, ed);
+    if (user && !b.id.startsWith("demo-") && account[b.id]) {
+      setEditionSaving(true);
+      try {
+        await selectShelfEdition(b.id, ed.id);
+      } catch (e) {
+        if (owner.current === user) {
+          setEditionNotice(e.message || "Não foi possível trocar a edição.");
+        }
+        return;
+      } finally {
+        if (owner.current === user) setEditionSaving(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) =>
+        old[b.id]
+          ? {
+              ...old,
+              [b.id]: {
+                ...old[b.id],
+                editionId: ed.id,
+                edition: ed,
+                book: updatedBook,
+              },
+            }
+          : old,
+      );
+    }
+    pick(updatedBook);
+    const patch = {};
+    if (shelf[b.id]) {
+      patch.shelf = {
+        ...shelf,
+        [b.id]: { ...shelf[b.id], book: updatedBook },
+      };
+    }
+    if (s.now?.id === b.id) patch.now = updatedBook;
+    if (s.read.some((x) => x.id === b.id)) {
+      patch.read = s.read.map((x) => (x.id === b.id ? updatedBook : x));
+    }
+    if (favorite.some((x) => x.id === b.id)) {
+      patch.favorite = favorite.map((x) => (x.id === b.id ? updatedBook : x));
+    }
+    if (Object.keys(patch).length > 0) save(patch);
+    setEditionNotice("Edição selecionada.");
   }
   async function removeWanted(b) {
     if (pending || loading || status(b) !== "Quero ler") return;
@@ -585,8 +690,37 @@ export function useJournal({
         </>,
       );
     if (page === "Livro" && selected) {
-      const b = { ...selected, ...data?.book },
-        stats = data?.summary || data || b,
+      const mergedBase = { ...data?.book, ...selected };
+      const availableEditions = editions.length
+        ? editions
+        : Array.isArray(data?.editions) && data.editions.length
+          ? data.editions
+          : Array.isArray(selected.editions)
+            ? selected.editions
+            : [];
+      const activeEditionId =
+        selected.selectedEditionId ||
+        account[selected.id]?.editionId ||
+        shelf[selected.id]?.book?.selectedEditionId ||
+        availableEditions.find((e) => e.isDefault)?.id ||
+        null;
+      const activeEdition =
+        availableEditions.find((e) => e.id === activeEditionId) ||
+        account[selected.id]?.edition ||
+        null;
+      const b = applyEditionToBook(
+        { ...data?.book, ...mergedBase, id: selected.id },
+        activeEdition,
+      );
+      const heroAuthors =
+        cleanAuthors(b.authors).join(", ") || "Autor não informado";
+      const heroLangBadge = formatLanguageBadge(b.language);
+      const heroMeta = [
+        b.publisher,
+        b.publishYear ? String(b.publishYear) : "",
+        b.isbn13 || b.isbn ? "ISBN " + (b.isbn13 || b.isbn) : "",
+      ].filter(Boolean);
+      const stats = data?.summary || data || b,
         average = Number(stats.averageRating) || 0,
         bins = Array.from(
           { length: 10 },
@@ -611,7 +745,20 @@ export function useJournal({
           <div className="hero">
             {cover(b, true)}
             <h2>{b.title}</h2>
-            <small>{(b.authors || []).join(", ")}</small>
+            <small>{heroAuthors}</small>
+            {(heroMeta.length > 0 || heroLangBadge) && (
+              <div className="heroMeta">
+                {heroMeta.length > 0 && <span>{heroMeta.join(" · ")}</span>}
+                {heroLangBadge && (
+                  <span
+                    className="langBadge"
+                    title={"Edição exibida em " + heroLangBadge}
+                  >
+                    {heroLangBadge}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <section className="ratingPanel">
             <div className="scoreRow">
@@ -680,6 +827,83 @@ export function useJournal({
           </button>
           {warning && <small role="alert">{warning}</small>}
           <button onClick={() => startReview(b)}>Escrever resenha</button>
+          {(availableEditions.length > 1 || editionsLoading) && (
+            <details className="editionsSection">
+              <summary>
+                <span>
+                  Outras edições
+                  {availableEditions.length > 1
+                    ? " (" + availableEditions.length + ")"
+                    : ""}
+                </span>
+              </summary>
+              {editionsLoading && !availableEditions.length && (
+                <small>Buscando edições…</small>
+              )}
+              {editionNotice && <small>{editionNotice}</small>}
+              <div className="editionsList">
+                {availableEditions.map((ed) => {
+                  const isCurrent =
+                    activeEditionId === ed.id ||
+                    (!activeEditionId && ed.isDefault);
+                  const normLang = normalizeLanguage(ed.language);
+                  const langLabel = normLang ? normLang.toUpperCase() : "";
+                  const foreignBadge = formatLanguageBadge(ed.language);
+                  const isbnText = ed.isbn13 || ed.isbn || "";
+                  const details = [
+                    ed.publisher || "Editora não informada",
+                    ed.publishYear ? String(ed.publishYear) : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <button
+                      key={ed.id}
+                      type="button"
+                      className="editionCard"
+                      aria-pressed={isCurrent}
+                      disabled={editionSaving}
+                      onClick={() => chooseEdition(b, ed)}
+                    >
+                      {hasValidCoverUrl(ed.coverUrl) ? (
+                        <img
+                          className="editionThumb"
+                          src={ed.coverUrl}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="editionThumbFallback">
+                          {(ed.title || b.title).slice(0, 18)}
+                        </div>
+                      )}
+                      <div className="editionMeta">
+                        <strong>{ed.title || b.title}</strong>
+                        <small>{details}</small>
+                        <div className="editionBadges">
+                          {foreignBadge ? (
+                            <span className="langBadge">{foreignBadge}</span>
+                          ) : (
+                            langLabel && (
+                              <span className="editionPill">{langLabel}</span>
+                            )
+                          )}
+                          {isbnText && (
+                            <span className="editionPill">ISBN {isbnText}</span>
+                          )}
+                          {isCurrent && (
+                            <span className="editionPill active">
+                              Selecionada
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </details>
+          )}
           {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
           {reviews.map((r, i) => (
             <section key={r.id || i} className="review">

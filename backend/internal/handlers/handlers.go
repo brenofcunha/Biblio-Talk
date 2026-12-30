@@ -19,16 +19,16 @@ import (
 )
 
 type Handler struct {
-	Cfg      config.Config
-	DB       *pgxpool.Pool
-	UserRepo *repositories.UserRepository
-	Auth     *services.AuthService
-	Users    *services.UserService
-	Books    *services.BookService
-	Logs     *services.LogService
-	Shelves  *services.ShelfService
-	Lists    *services.ListService
-	Feed     *services.FeedService
+	Cfg             config.Config
+	DB              *pgxpool.Pool
+	UserRepo        *repositories.UserRepository
+	Auth            *services.AuthService
+	Users           *services.UserService
+	Books           *services.BookService
+	Logs            *services.LogService
+	Shelves         *services.ShelfService
+	Lists           *services.ListService
+	Feed            *services.FeedService
 	Stats           *services.StatsService
 	Diary           *services.DiaryService
 	Recommendations *services.RecommendationService
@@ -697,6 +697,16 @@ func (h *Handler) BookDetail(c *fiber.Ctx) error {
 	return utils.Success(c, fiber.StatusOK, data, "Livro carregado")
 }
 
+func (h *Handler) BookEditions(c *fiber.Ctx) error {
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	editions, err := h.Books.ListEditions(ctx, c.Params("id"))
+	if err != nil {
+		return mapError(c, err, "Falha ao carregar edições do livro")
+	}
+	return utils.Success(c, fiber.StatusOK, editions, "Edições carregadas")
+}
+
 func (h *Handler) PopularBooks(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
@@ -854,10 +864,38 @@ func (h *Handler) UpsertShelf(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	if err := h.Shelves.Upsert(ctx, c.Locals("userId").(string), req.BookID, req.Status); err != nil {
+	if err := h.Shelves.UpsertWithEdition(ctx, c.Locals("userId").(string), req.BookID, req.Status, req.EditionID); err != nil {
 		return mapError(c, err, "Falha ao atualizar estante")
 	}
 	return utils.Success(c, fiber.StatusOK, nil, "Estante atualizada")
+}
+
+func (h *Handler) UpdateShelfEdition(c *fiber.Ctx) error {
+	var req dto.UpdateShelfEditionRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidBody", "JSON inválido", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	edition, err := h.Shelves.SelectEdition(ctx, c.Locals("userId").(string), c.Params("bookId"), req.EditionID)
+	if err != nil {
+		return mapError(c, err, "Falha ao atualizar edição na estante")
+	}
+	return utils.Success(c, fiber.StatusOK, edition, "Edição atualizada na estante")
+}
+
+func (h *Handler) UpdateLibraryEntryEdition(c *fiber.Ctx) error {
+	var req dto.UpdateShelfEditionRequest
+	if err := c.BodyParser(&req); err != nil {
+		return utils.Fail(c, fiber.StatusBadRequest, "invalidBody", "JSON inválido", err.Error())
+	}
+	ctx, cancel := h.withTimeout(c)
+	defer cancel()
+	edition, err := h.Shelves.SelectEditionByEntryID(ctx, c.Locals("userId").(string), c.Params("entryId"), req.EditionID)
+	if err != nil {
+		return mapError(c, err, "Falha ao atualizar edição na estante")
+	}
+	return utils.Success(c, fiber.StatusOK, edition, "Edição atualizada na estante")
 }
 
 func (h *Handler) RemoveShelfBook(c *fiber.Ctx) error {

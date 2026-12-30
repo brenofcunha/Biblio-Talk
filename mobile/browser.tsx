@@ -62,6 +62,9 @@ import {
   next,
   profiles,
   progress,
+  cleanAuthors,
+  formatLanguageBadge,
+  hasValidCoverUrl,
   type State,
   type Screen,
   type Book,
@@ -493,21 +496,42 @@ function Lume() {
     ),
   );
   function cover(b: Book, big = false) {
-    if (b.coverUrl?.startsWith("https://") && !failed[b.coverUrl])
+    const langBadge = formatLanguageBadge(b.language);
+    if (hasValidCoverUrl(b.coverUrl) && !failed[b.coverUrl!])
       return (
-        <img
-          onError={() => Failed((old) => ({ ...old, [b.coverUrl]: true }))}
-          src={b.coverUrl}
-          alt=""
-          loading="lazy"
+        <div
           style={{
+            position: "relative",
             width: big ? 96 : 52,
             height: big ? 144 : 76,
             borderRadius: 5,
-            objectFit: "cover",
+            overflow: "hidden",
             background: c.linha,
+            flexShrink: 0,
           }}
-        />
+        >
+          <img
+            onError={() => Failed((old) => ({ ...old, [b.coverUrl!]: true }))}
+            src={b.coverUrl!}
+            alt=""
+            loading="lazy"
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+            }}
+          />
+          {langBadge && (
+            <span
+              className="langBadge"
+              title={"Edição em " + langBadge}
+              style={{ position: "absolute", top: 4, right: 4 }}
+            >
+              {langBadge}
+            </span>
+          )}
+        </div>
       );
     const i = samples.findIndex((x) => x.id === b.id);
     return (
@@ -545,6 +569,15 @@ function Lume() {
             transform: [{ rotate: "38deg" }],
           }}
         />
+        {langBadge && (
+          <span
+            className="langBadge"
+            title={"Edição em " + langBadge}
+            style={{ position: "absolute", top: 4, right: 4 }}
+          >
+            {langBadge}
+          </span>
+        )}
       </View>
     );
   }
@@ -563,6 +596,13 @@ function Lume() {
   }
   function book(b: Book, select = false) {
     const active = s.now?.id === b.id;
+    const authorsLabel =
+      cleanAuthors(b.authors).join(", ") || "Autor não informado";
+    const langBadge = formatLanguageBadge(b.language);
+    const edCount = Math.max(b.editionsCount || 0, b.editions?.length || 0);
+    const metaParts: string[] = [];
+    if (langBadge) metaParts.push("Idioma " + langBadge);
+    if (edCount > 1) metaParts.push(edCount + " edições");
     return (
       <Pressable
         key={b.id}
@@ -577,16 +617,10 @@ function Lume() {
         style={[panel, row, { borderColor: active ? c.verde : c.linha }]}
       >
         {cover(b)}
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, gap: 2 }}>
           {title(b.title, 18)}
-          {text(
-            active
-              ? "Em leitura"
-              : b.authors
-                  ?.filter((a) => a !== "[author not identified]")
-                  .join(", ") || "Autor não informado",
-            13,
-          )}
+          {text(active ? "Em leitura" : authorsLabel, 13)}
+          {metaParts.length > 0 && text(metaParts.join(" · "), 11, c.verde)}
         </View>
         {active ? (
           <Check color={c.verde} />

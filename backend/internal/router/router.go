@@ -72,6 +72,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	books := v1.Group("/books")
 	books.Get("/search", h.SearchBooks)
 	books.Get("/popular", h.PopularBooks)
+	books.Get("/:id/editions", h.BookEditions)
 	books.Get("/:id", h.BookDetail)
 	books.Post("/:id/cover", authRequired, h.UploadBookCover)
 
@@ -88,7 +89,11 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 
 	shelf := v1.Group("/shelf", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
 	shelf.Put("/", h.UpsertShelf)
+	shelf.Patch("/:bookId/edition", h.UpdateShelfEdition)
 	shelf.Delete("/:bookId", h.RemoveShelfBook)
+
+	library := v1.Group("/library", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
+	library.Patch("/:entryId/edition", h.UpdateLibraryEntryEdition)
 
 	reading := v1.Group("/reading-sessions", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
 	reading.Post("/", h.CreateReadingSession)

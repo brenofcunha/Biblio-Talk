@@ -1,3 +1,5 @@
+import { dedupeBooksByWork } from "./model";
+
 export const server = "/api/v1";
 let token = "";
 let refreshInFlight = null;
@@ -116,10 +118,27 @@ export async function search(q, signal) {
   );
 }
 
+export async function getBookEditions(bookId, signal) {
+  if (!bookId || String(bookId).startsWith("demo-")) return [];
+  return (
+    (await request("/books/" + encodeURIComponent(bookId) + "/editions", {
+      signal,
+    })) || []
+  );
+}
+
+export async function selectShelfEdition(bookId, editionId) {
+  return request("/shelf/" + encodeURIComponent(bookId) + "/edition", {
+    method: "PATCH",
+    body: JSON.stringify({ editionId }),
+  });
+}
+
 export async function discover(q, signal, partial) {
   const base = search(q, signal).then((rows) => {
-    if (!signal.aborted && rows.length) partial?.(rows);
-    return rows;
+    const cleaned = dedupeBooksByWork(rows || [], q);
+    if (!signal.aborted && cleaned.length) partial?.(cleaned);
+    return cleaned;
   });
   if (q.length < 3) return base;
   const [local, extra] = await Promise.allSettled([
@@ -127,21 +146,7 @@ export async function discover(q, signal, partial) {
     request("/catalog?q=" + encodeURIComponent(q), { signal }),
   ]);
   if (local.status === "rejected" && !extra.value?.length) throw local.reason;
-  const norm = (s) =>
-    s
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .toLowerCase()
-      .trim();
-  const books = new Map();
-  for (const b of [...(local.value || []), ...(extra.value || [])]) {
-    const key = norm(b.title) + "|" + norm(b.authors?.[0] || "");
-    if (!books.has(key)) books.set(key, b);
-  }
-  const rank = (b) => {
-    const t = norm(b.title),
-      v = norm(q);
-    return t === v ? 0 : t.startsWith(v) ? 1 : t.includes(v) ? 2 : 3;
-  };
-  return [...books.values()].sort((a, b) => rank(a) - rank(b));
+  const localRows = local.status === "fulfilled" ? local.value || [] : [];
+  const extraRows = extra.status === "fulfilled" ? extra.value || [] : [];
+  return dedupeBooksByWork([...localRows, ...extraRows], q);
 }

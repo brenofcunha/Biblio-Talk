@@ -91,8 +91,13 @@ type ConsentRequest struct {
 }
 
 type ShelfUpsertRequest struct {
-	BookID string `json:"bookId"`
-	Status string `json:"status"`
+	BookID    string  `json:"bookId"`
+	Status    string  `json:"status"`
+	EditionID *string `json:"editionId,omitempty"`
+}
+
+type UpdateShelfEditionRequest struct {
+	EditionID string `json:"editionId"`
 }
 
 type CreateLogRequest struct {
