@@ -53,7 +53,6 @@ import {
   User,
   Minus,
   Plus,
-  BookMarked,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -81,7 +80,7 @@ function restore(): State {
 const nav: [Screen, LucideIcon][] = [
   ["Início", Home],
   ["Busca", Search],
-  ["Resenha", BookMarked],
+  ["Resenha", Plus],
   ["Biblioteca", Library],
   ["Perfil", User],
 ];
@@ -130,10 +129,11 @@ function Lume() {
     E("");
     Err("");
     Q("");
+    reviewQuery("");
     R([]);
     M("");
     N("");
-    selectReview("");
+    selectReview(null);
     edit({ rating: 0, body: "" });
     Posts([]);
     F("Global");
@@ -168,12 +168,17 @@ function Lume() {
   const [mode, Mode] = useState("login");
   const [font] = useFonts({ Fraunces_600SemiBold });
   const [s, set] = useState(restore);
-  const [reviewId, selectReview] = useState("");
+  const [current, selectReview] = useState<Book | null>(null);
+  const [sending, sendState] = useState(false);
+  const publishing = useRef(false);
   const [draft, edit] = useState({ rating: 0, body: "" });
   const [stack, stackSet] = useState<Screen[]>(["Acesso"]);
   const page = stack[stack.length - 1];
-  const [query, Q] = useState(""),
-    [num, N] = useState(""),
+  const [normalQuery, Q] = useState(""),
+    [reviewSearch, reviewQuery] = useState("");
+  const picking = page === "Resenha";
+  const query = picking ? reviewSearch : normalQuery;
+  const [num, N] = useState(""),
     [results, R] = useState<Book[]>([]),
     [msg, M] = useState("");
   const more = useRef("");
@@ -220,7 +225,15 @@ function Lume() {
   const c = dark ? colors.escuro : colors.claro;
   const serif = font ? "Fraunces_600SemiBold" : undefined;
   const step = flow.indexOf(page);
-  const tab = nav.some(([p]) => page === p);
+  const activeTab = page === "Nova resenha" ? "Resenha" : page;
+  const tab = nav.some(([p]) => activeTab === p);
+  function startReview(b: Book) {
+    if (current?.id !== b.id) {
+      selectReview(b);
+      edit(s.reviews[b.id] ?? { rating: 0, body: "", containsSpoilers: false });
+    }
+    go("Nova resenha");
+  }
   const go = (p: Screen) => {
     N("");
     stackSet((a) => [...a, p]);
@@ -228,14 +241,11 @@ function Lume() {
   const authStep = page === "Acesso" && mode !== "login";
   const canBack = authStep || stack.length > 1;
   const back = () => {
+    if (publishing.current) return;
     if (page === "Acesso") {
       Err("");
       P("");
       if (authStep) return Mode("login");
-    }
-    if (page === "Resenha" && reviewId && stack[stack.length - 2] !== "Livro") {
-      selectReview("");
-      return;
     }
     stackSet((a) => (a.length > 1 ? a.slice(0, -1) : a));
   };
@@ -259,11 +269,11 @@ function Lume() {
       return false;
     });
     return () => h.remove();
-  }, [stack, mode, reviewId]);
+  }, [stack, mode]);
   useEffect(() => () => controller.current?.abort(), []);
   const timer = useRef(null);
   useEffect(() => {
-    if (page !== "Busca") return;
+    if (page !== "Busca" && !picking) return;
     R([]);
     M("");
     if (query.trim().length !== 1)
@@ -493,7 +503,13 @@ function Lume() {
       <Pressable
         key={b.id}
         accessibilityRole="button"
-        onPress={() => (page === "Leitura atual" ? choose(b) : j.open(b))}
+        onPress={() =>
+          picking
+            ? startReview(b)
+            : page === "Leitura atual"
+              ? choose(b)
+              : j.open(b)
+        }
         style={[panel, row, { borderColor: active ? c.verde : c.linha }]}
       >
         {cover(b)}
@@ -684,8 +700,7 @@ function Lume() {
     user,
     page,
     stackSet,
-    selectReview,
-    edit,
+    startReview,
   });
   const screen = () => j.screens({ book, cover, text, title, btn });
   function content() {
@@ -895,18 +910,22 @@ function Lume() {
             {btn("Concluir", back)}
           </>
         );
+      case "Resenha":
       case "Busca":
         return (
           <>
             {text(
-              server
-                ? "Abra um livro para ver sinopse, notas e resenhas."
-                : "Catálogo de demonstração · Toque para começar a ler.",
+              picking
+                ? "Busque o livro que você quer avaliar."
+                : server
+                  ? "Abra um livro para ver sinopse, notas e resenhas."
+                  : "Catálogo de demonstração · Toque para começar a ler.",
             )}
             <TextInput
               style={input}
               value={query}
-              onChangeText={Q}
+              onChangeText={picking ? reviewQuery : Q}
+              autoFocus={picking}
               placeholder="Buscar por título"
               placeholderTextColor={c.suave}
               returnKeyType="search"
@@ -943,47 +962,81 @@ function Lume() {
                 })}
           </>
         );
-      case "Resenha": {
-        const current = j.eligible.find((b) => b.id === reviewId);
-        if (!current)
-          return (
-            <>
-              {text("Escolha um livro lido, abandonado ou em releitura.")}
-              {j.eligible.map((b) => (
-                <Pressable
-                  accessibilityRole="button"
-                  key={b.id}
-                  style={panel}
-                  onPress={() => {
-                    selectReview(b.id);
-                    edit(s.reviews[b.id] ?? { rating: 0, body: "" });
-                  }}
-                >
-                  {title(b.title)}
-                  {text(
-                    s.reviews[b.id]
-                      ? "Editar · " + s.reviews[b.id].rating + " ★"
-                      : "Escrever resenha",
-                  )}
-                </Pressable>
-              ))}
-              {!j.eligible.length && btn("Escolher leitura", () => go("Busca"))}
-            </>
-          );
+      case "Nova resenha": {
+        if (!current) return null;
+        const eligible = j.eligible.some((b) => b.id === current.id);
+        const canPublish = user && !current.id.startsWith("demo-");
+        const saveReview = async (publicly) => {
+          if (publishing.current || !eligible) return;
+          if (!draft.rating) return Alert.alert("Escolha uma nota.");
+          if (publicly && !draft.body.trim())
+            return Alert.alert("Escreva sua resenha antes de publicar.");
+          const accountKey = key;
+          const result = { ...draft };
+          if (publicly) {
+            publishing.current = true;
+            sendState(true);
+            try {
+              const saved = await request(
+                draft.logId
+                  ? "/logs/" + encodeURIComponent(draft.logId)
+                  : "/logs/",
+                {
+                  method: draft.logId ? "PUT" : "POST",
+                  body: JSON.stringify({
+                    bookId: current.id,
+                    rating: draft.rating,
+                    reviewText: draft.body.trim(),
+                    containsSpoilers: !!draft.containsSpoilers,
+                    isReread: j.status(current) === "Relendo",
+                    liked: false,
+                  }),
+                },
+              );
+              result.logId = draft.logId || saved?.id || saved?.log?.id;
+            } catch (e) {
+              if (key === accountKey) Alert.alert(e.message);
+              return;
+            } finally {
+              publishing.current = false;
+              sendState(false);
+            }
+            if (key !== accountKey) return;
+          }
+          if (
+            save({
+              events: j.log(current, "Resenha · " + draft.rating + " ★", {
+                body: draft.body,
+                containsSpoilers: !!draft.containsSpoilers,
+              }),
+              reviews: { ...s.reviews, [current.id]: result },
+            })
+          ) {
+            selectReview(null);
+            back();
+            Alert.alert(
+              publicly ? "Resenha publicada" : "Resenha salva no diário",
+            );
+          }
+        };
         return (
           <>
             {text("Sobre " + current.title, 17, c.texto)}
-            {title(
-              draft.rating
-                ? String(draft.rating).replace(".", ",") + " de 5"
-                : "Sua avaliação",
-            )}
-            <Rating
-              rating={draft.rating}
-              onChange={(rating) => edit({ ...draft, rating })}
-            />{" "}
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <Rating
+                  rating={draft.rating}
+                  onChange={(rating) => edit({ ...draft, rating })}
+                />
+              </div>
+              <span style={{ color: c.suave, fontSize: 14 }}>
+                {draft.rating ? String(draft.rating).replace(".", ",") : "–"} /
+                5
+              </span>
+            </div>
             <TextInput
               multiline
+              editable={!sending}
               value={draft.body}
               onChangeText={(body) => edit({ ...draft, body })}
               placeholder="O que você achou?"
@@ -1008,22 +1061,65 @@ function Lume() {
               />
               Contém spoiler
             </label>
-            {text("Esta resenha fica no seu diário local.", 13)}
-            {btn("Salvar resenha", () => {
-              if (!draft.rating) return Alert.alert("Escolha uma nota.");
-              if (
-                save({
-                  events: j.log(current, "Resenha · " + draft.rating + " ★", {
-                    body: draft.body,
-                  }),
-                  reviews: { ...s.reviews, [current.id]: draft },
-                })
-              ) {
-                selectReview("");
-                Alert.alert("Resenha salva");
-              }
-            })}
-            {btn("Trocar livro", () => selectReview(""), true)}
+            {sending || j.loading || j.pending ? (
+              text(sending ? "Publicando…" : "Atualizando estante…")
+            ) : eligible ? (
+              <>
+                {canPublish && (
+                  <>
+                    {text(
+                      "Ao publicar, sua resenha e sua nota serão públicas.",
+                      13,
+                    )}
+                    {btn(
+                      draft.logId
+                        ? "Atualizar resenha pública"
+                        : "Publicar resenha",
+                      () => saveReview(true),
+                    )}
+                  </>
+                )}
+                {!canPublish && text("Esta resenha fica no diário local.", 13)}
+                {btn("Salvar no diário", () => saveReview(false), !!canPublish)}
+              </>
+            ) : (
+              <>
+                {!!j.warning && text(j.warning)}
+                {!j.status(current) || j.status(current) === "Quero ler" ? (
+                  <>
+                    {text(
+                      "Já terminou o livro? Marque como lido para avaliar.",
+                      13,
+                    )}
+                    {btn("Já li · Marcar como lido", () => j.markRead(current))}
+                  </>
+                ) : (
+                  text(
+                    "Para avaliar, conclua ou abandone a leitura na estante.",
+                    13,
+                  )
+                )}
+                {btn(
+                  "Abrir estante",
+                  () => {
+                    j.showShelf();
+                    go("Biblioteca");
+                  },
+                  true,
+                )}
+              </>
+            )}
+            {!sending &&
+              btn(
+                "Trocar livro",
+                () =>
+                  stackSet((a) =>
+                    a[a.length - 2] === "Resenha"
+                      ? a.slice(0, -1)
+                      : [...a.slice(0, -1), "Resenha"],
+                  ),
+                true,
+              )}
           </>
         );
       }
@@ -1094,7 +1190,9 @@ function Lume() {
               >
                 {text("Pular", 15, c.verde)}
               </Pressable>
-            ) : (tab || page === "Livro") && page !== "Resenha" ? (
+            ) : (tab || page === "Livro") &&
+              page !== "Resenha" &&
+              page !== "Nova resenha" ? (
               icon(Settings, "Configurações", () => go("Configurações"))
             ) : (
               <View style={{ width: 44 }} />
@@ -1143,7 +1241,7 @@ function Lume() {
             </>
           ) : page !== "Acesso" ? (
             page === "Livro" ? null : (
-              title(page === "Resenha" && reviewId ? "Nova resenha" : page, 31)
+              title(picking ? "Buscar livro" : page, 31)
             )
           ) : null}
           {content()}
@@ -1173,12 +1271,24 @@ function Lume() {
               <Pressable
                 key={p}
                 accessibilityRole="tab"
-                accessibilityState={{ selected: p === page }}
+                accessibilityState={{ selected: p === activeTab }}
                 onPress={() => {
+                  if (publishing.current) return;
                   N("");
                   if (p === "Biblioteca") j.resetShelf();
                   if (page === p) return;
-                  if (p === "Resenha") selectReview("");
+                  if (p === "Resenha") {
+                    reviewQuery("");
+                    R([]);
+                    M("");
+                    stackSet((a) => [
+                      ...a.filter(
+                        (v) => v !== "Nova resenha" && v !== "Resenha",
+                      ),
+                      "Resenha",
+                    ]);
+                    return;
+                  }
                   stackSet((history) => {
                     const index = history.lastIndexOf(p);
                     return index < 0
@@ -1193,15 +1303,15 @@ function Lume() {
                   gap: 5,
                   minHeight: 54,
                   borderRadius: 24,
-                  backgroundColor: p === page ? c.verde : "transparent",
+                  backgroundColor: p === activeTab ? c.verde : "transparent",
                 }}
               >
                 <I
                   size={23}
-                  color={p === page ? c.sobre : c.suave}
-                  strokeWidth={p === page ? 2.3 : 1.7}
+                  color={p === activeTab ? c.sobre : c.suave}
+                  strokeWidth={p === activeTab ? 2.3 : 1.7}
                 />
-                {text(p, 10, p === page ? c.sobre : c.suave)}
+                {text(p, 10, p === activeTab ? c.sobre : c.suave)}
               </Pressable>
             ))}
           </View>

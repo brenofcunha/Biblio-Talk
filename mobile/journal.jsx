@@ -26,8 +26,7 @@ export function useJournal({
   user,
   page,
   stackSet,
-  selectReview,
-  edit,
+  startReview,
 }) {
   const [remote, setRemote] = useState(null),
     [rev, bump] = useState(0),
@@ -680,17 +679,7 @@ export function useJournal({
                 : "+ Adicionar a Quero ler"}
           </button>
           {warning && <small role="alert">{warning}</small>}
-          {eligible.some((x) => x.id === b.id) && (
-            <button
-              onClick={() => {
-                selectReview(b.id);
-                edit(s.reviews[b.id] || { rating: 0, body: "" });
-                go("Resenha");
-              }}
-            >
-              Escrever resenha
-            </button>
-          )}
+          <button onClick={() => startReview(b)}>Escrever resenha</button>
           {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
           {reviews.map((r, i) => (
             <section key={r.id || i} className="review">
@@ -998,7 +987,22 @@ export function useJournal({
       );
     }
   }
-  return { open, screens, eligible, log, resetShelf };
+  return {
+    open,
+    screens,
+    eligible,
+    log,
+    resetShelf,
+    status,
+    loading,
+    pending,
+    warning,
+    markRead: (b) => update(b, "Lido"),
+    showShelf: () => {
+      tab("Estante");
+      F("Todos");
+    },
+  };
 }
 export function Rating({ rating, onChange }) {
   return (
@@ -1013,7 +1017,7 @@ export function Rating({ rating, onChange }) {
             height: 48,
           }}
         >
-          <Star size={44} color="#978968" />
+          <Star style={{ maxWidth: "100%" }} size={44} color="#978968" />
           <div
             style={{
               position: "absolute",
@@ -1024,7 +1028,12 @@ export function Rating({ rating, onChange }) {
                 "% 0 0)",
             }}
           >
-            <Star size={44} fill="#E8C36A" color="#E8C36A" />
+            <Star
+              style={{ maxWidth: "100%" }}
+              size={44}
+              fill="#E8C36A"
+              color="#E8C36A"
+            />
           </div>
           {[n - 0.5, n].map((v, i) => (
             <button
