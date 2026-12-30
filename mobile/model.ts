@@ -49,11 +49,13 @@ export type Screen =
   | "Acesso"
   | "Aparência"
   | "Perfil de leitor"
+  | "Gêneros favoritos"
   | "Já lidos"
   | "Leitura atual"
   | "Metas"
   | "Início"
   | "Configurações"
+  | "Leitor"
   | "Busca"
   | "Biblioteca"
   | "Perfil"
@@ -70,6 +72,7 @@ export type State = {
   pages: number;
   year: number;
   position: number;
+  genres?: string[];
   done: boolean;
   reviews: Record<string, { rating: number; body: string }>;
 };
@@ -137,8 +140,53 @@ const LEADING_ARTICLES = new Set([
   "the",
 ]);
 
-export function normalizeWorkText(s: string): string {
+export function sanitizeDisplayText(s?: string | null): string {
   return String(s || "")
+    .replace(/[\u0000-\u001F\u007F-\u009F\uFFFD]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function looksEnglishProse(s?: string | null): boolean {
+  const norm = " " + normalizeWorkText(sanitizeDisplayText(s)) + " ";
+  if (norm.length < 20) return false;
+  const enTokens = [
+    " the ", " and ", " was ", " were ", " with ", " from ", " that ",
+    " this ", " which ", " into ", " evening ", " morning ", " young ",
+    " neighborhood ", " coming ", " whom ", " about ", " their ", " there ",
+  ];
+  const ptTokens = [
+    " que ", " uma ", " para ", " com ", " por ", " nao ", " dos ",
+    " das ", " pelo ", " pela ", " sobre ", " historia ", " livro ",
+    " vida ", " mundo ",
+  ];
+  const enHits = enTokens.reduce((n, t) => n + (norm.includes(t) ? 1 : 0), 0);
+  const ptHits = ptTokens.reduce((n, t) => n + (norm.includes(t) ? 1 : 0), 0);
+  return enHits >= 2 && enHits > ptHits;
+}
+
+export function inferWorkLanguage(
+  title: string,
+  rawLangs: (string | null | undefined)[] = [],
+  preferPT = false,
+): string {
+  const cleanTitle = sanitizeDisplayText(title).toLowerCase();
+  const normList = rawLangs
+    .map((l) => normalizeLanguage(l))
+    .filter(Boolean);
+  if (cleanTitle.startsWith("the ")) return "en";
+  if (cleanTitle.startsWith("le ") || cleanTitle.startsWith("les ")) return "fr";
+  if (cleanTitle.startsWith("el ") || cleanTitle.startsWith("los ") || cleanTitle.startsWith("las ")) return "es";
+  if (cleanTitle.startsWith("der ") || cleanTitle.startsWith("die ") || cleanTitle.startsWith("das ")) return "de";
+
+  const pt = normList.find((l) => isPortugueseLanguage(l));
+  if (pt) return pt;
+  if (normList[0]) return normList[0];
+  return preferPT ? "pt" : "";
+}
+
+export function normalizeWorkText(s: string): string {
+  return sanitizeDisplayText(s)
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -147,7 +195,7 @@ export function normalizeWorkText(s: string): string {
 }
 
 export function normalizeWorkTitle(title: string): string {
-  let base = String(title || "").trim();
+  let base = sanitizeDisplayText(title);
   for (const sep of [":", " - ", " – ", " — ", " ("]) {
     const idx = base.indexOf(sep);
     if (idx >= 4) {
@@ -204,7 +252,7 @@ export function cleanAuthors(authors?: string[] | null): string[] {
   const out: string[] = [];
   const seen = new Set<string>();
   for (const raw of authors) {
-    const trimmed = String(raw || "").trim();
+    const trimmed = sanitizeDisplayText(raw);
     const norm = normalizeWorkText(trimmed);
     if (!trimmed || INVALID_AUTHORS.has(norm) || seen.has(norm)) continue;
     seen.add(norm);
@@ -217,9 +265,13 @@ export function hasValidCoverUrl(url?: string | null): boolean {
   const trimmed = String(url || "").trim();
   if (!trimmed) return false;
   const lower = trimmed.toLowerCase();
+  const isLocalHost =
+    typeof window !== "undefined" &&
+    (window.location?.hostname === "localhost" ||
+      window.location?.hostname === "127.0.0.1");
   if (
     !lower.startsWith("https://") &&
-    !lower.startsWith("http://localhost") &&
+    !(isLocalHost && lower.startsWith("http://localhost")) &&
     !lower.startsWith("/uploads/")
   ) {
     return false;
@@ -253,17 +305,18 @@ function authorsMatchForWork(a: string, b: string): boolean {
 }
 
 function toEdition(book: Book, isDefault = false): BookEdition {
+  const cleanTitle = sanitizeDisplayText(book.title);
   return {
     id: book.selectedEditionId || book.id,
     bookId: book.id,
-    title: book.title,
+    title: cleanTitle,
     author: cleanAuthors(book.authors).join(", "),
     isbn: book.isbn ?? null,
     isbn13: book.isbn13 ?? null,
-    publisher: book.publisher ?? null,
+    publisher: book.publisher ? sanitizeDisplayText(book.publisher) : null,
     publishYear: book.publishYear ?? null,
     pageCount: book.pageCount ?? null,
-    language: normalizeLanguage(book.language) || null,
+    language: inferWorkLanguage(cleanTitle, [book.language], false) || null,
     coverUrl: hasValidCoverUrl(book.coverUrl) ? book.coverUrl : null,
     source: book.source || (book.id.startsWith("demo-") ? "open_library" : "local"),
     isDefault,
@@ -307,13 +360,23 @@ export function dedupeBooksByWork(list: Book[], query = ""): Book[] {
   };
 
   for (const raw of list || []) {
-    if (!raw?.title?.trim()) continue;
+    const cleanTitle = sanitizeDisplayText(raw?.title);
+    if (!cleanTitle) continue;
     const authors = cleanAuthors(raw.authors);
+    const inferredLang =
+      inferWorkLanguage(cleanTitle, [raw.language], false) || raw.language || null;
+    const rawDesc = raw.description ? sanitizeDisplayText(raw.description) : null;
+    const cleanDesc =
+      rawDesc && (!isPortugueseLanguage(inferredLang) || !looksEnglishProse(rawDesc))
+        ? rawDesc
+        : null;
     const item: Book = {
       ...raw,
-      title: raw.title.trim(),
+      title: cleanTitle,
       authors,
-      language: normalizeLanguage(raw.language) || raw.language || null,
+      publisher: raw.publisher ? sanitizeDisplayText(raw.publisher) : null,
+      description: cleanDesc,
+      language: inferredLang,
     };
     const normTitle = normalizeWorkTitle(item.title) || normalizeWorkText(item.title);
     const normAuthor = authors[0] ? normalizeWorkText(authors[0]) : "";
@@ -367,11 +430,19 @@ export function dedupeBooksByWork(list: Book[], query = ""): Book[] {
     if (g.normAuthor.includes(normQ)) return 3;
     return 4;
   };
+  const effectiveRank = (g: Group) => {
+    const eds = Math.max(g.canonical.editionsCount || 0, g.items.length);
+    const edBoost = Math.min(Math.max(eds - 1, 0), 3);
+    return g.score + edBoost;
+  };
 
   groups.sort((a, b) => {
     const ra = relevance(a);
     const rb = relevance(b);
     if (ra !== rb) return ra - rb;
+    const ea = effectiveRank(a);
+    const eb = effectiveRank(b);
+    if (ea !== eb) return eb - ea;
     if (a.score !== b.score) return b.score - a.score;
     return isBetter(a.canonical, b.canonical) ? -1 : 1;
   });
@@ -403,15 +474,16 @@ export function applyEditionToBook(book: Book, edition?: BookEdition | null): Bo
   const edAuthors = edition.author
     ? cleanAuthors(edition.author.split(",").map((s) => s.trim()))
     : [];
+  const nextTitle = sanitizeDisplayText(edition.title) || sanitizeDisplayText(book.title);
   return {
     ...book,
-    title: edition.title?.trim() || book.title,
+    title: nextTitle,
     authors: edAuthors.length ? edAuthors : book.authors,
     coverUrl: hasValidCoverUrl(edition.coverUrl) ? edition.coverUrl : book.coverUrl,
-    publisher: edition.publisher ?? book.publisher,
+    publisher: edition.publisher ? sanitizeDisplayText(edition.publisher) : book.publisher,
     isbn: edition.isbn ?? book.isbn,
     isbn13: edition.isbn13 ?? book.isbn13,
-    language: normalizeLanguage(edition.language) || book.language,
+    language: inferWorkLanguage(nextTitle, [edition.language], false) || book.language,
     publishYear: edition.publishYear ?? book.publishYear,
     pageCount: edition.pageCount ?? book.pageCount,
     selectedEditionId: edition.id,

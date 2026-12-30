@@ -1,3 +1,5 @@
+import { ReaderSearch, ReaderPage } from "./readers";
+import { SettingsPage, Reminder } from "./preferences";
 import { discover } from "./client";
 import { Follow } from "./social";
 import { useJournal, Rating } from "./journal";
@@ -28,6 +30,7 @@ const Storage = {
       window.deviceStore.setItem(k, v);
     } catch {
       document.getElementById("warn").hidden = false;
+      throw Error("Armazenamento indisponível");
     }
   },
 };
@@ -53,18 +56,21 @@ import {
   User,
   Minus,
   Plus,
+  Eye,
+  EyeOff,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import {
   initial,
   samples,
   toggle,
-  next,
   profiles,
   progress,
   cleanAuthors,
   formatLanguageBadge,
   hasValidCoverUrl,
+  sanitizeDisplayText,
   type State,
   type Screen,
   type Book,
@@ -79,7 +85,34 @@ import {
 } from "./client";
 import colors from "./tokens.json";
 
-let key = "lume.web.v1.guest";
+const guestKey = "lume.web.v1.guest";
+let key = guestKey;
+function loadAccount(local, remote) {
+  if (remote?.offlineSetup)
+    return {
+      ...local,
+      done: local.done === true && profiles.includes(local.profile),
+    };
+  if (!remote?.done || !profiles.includes(remote.profile))
+    return { ...local, done: false };
+  return { ...local, ...remote };
+}
+function uploadSetup(state) {
+  const { theme, profile, pages, year, genres = [], now, read } = state;
+  return request("/users/me/personalization", {
+    method: "PUT",
+    body: JSON.stringify({
+      theme,
+      profile,
+      pages,
+      year,
+      genres,
+      now,
+      read,
+      done: true,
+    }),
+  });
+}
 function restore(): State {
   try {
     return JSON.parse(Storage.getItemSync(key) || "null") ?? initial;
@@ -94,9 +127,10 @@ const nav: [Screen, LucideIcon][] = [
   ["Biblioteca", Library],
   ["Perfil", User],
 ];
-const flow: Screen[] = [
+const allSteps: Screen[] = [
   "Aparência",
   "Perfil de leitor",
+  "Gêneros favoritos",
   "Já lidos",
   "Leitura atual",
   "Metas",
@@ -105,6 +139,7 @@ const themes = ["auto", "light", "dark"] as const;
 const titles: Partial<Record<Screen, string>> = {
   Aparência: "Qual tema você\nprefere usar?",
   "Perfil de leitor": "Que tipo de leitor\nvocê é hoje?",
+  "Gêneros favoritos": "Que gêneros você gosta de ler?",
   "Já lidos": "Quais livros você\njá leu?",
   "Leitura atual": "O que você está\nlendo agora?",
   Metas: "Quais são suas\nmetas de leitura?",
@@ -122,20 +157,38 @@ function Lume() {
   const [user, U] = useState(null),
     [email, E] = useState(""),
     [pass, P] = useState(""),
+    [showPass, setShowPass] = useState(false),
     [error, Err] = useState(""),
     [busy, B] = useState(false);
+  const enteringRef = useRef(false);
   const [filter, F] = useState("Global"),
     [posts, Posts] = useState([]),
     [status, Status] = useState(""),
     [cursor, C] = useState(""),
     [shown, Show] = useState([]),
     [tick, T] = useState(0);
-  function session(u) {
+  const [registration, registered] = useState(null);
+  function personalize(username, emailSent) {
+    registered({ username, emailSent });
+    Mode("verify");
+    stackSet(["Acesso"]);
+  }
+  const [localSetup, setLocalSetup] = useState(false);
+  const syncing = useRef(false);
+  const queue = useRef(Promise.resolve());
+  function session(u, remote = null) {
     Mode("login");
     key = "lume.web.v1." + (u?.id || "guest");
     U(u);
-    set(restore());
+    People(false);
+    Term("");
+    Who("");
+    registered(null);
+    const state = u ? loadAccount(restore(), remote) : restore();
+    setLocalSetup(!!remote?.offlineSetup);
+    set(state);
     P("");
+    setShowPass(false);
     E("");
     Err("");
     Q("");
@@ -150,19 +203,29 @@ function Lume() {
     Show([]);
     C("");
     controller.current?.abort();
+    return !!u && !state.done;
   }
   async function enter() {
-    if (busy) return;
+    if (enteringRef.current || busy) return;
     if (!email.trim() || !pass) return Err("Preencha e-mail e senha.");
+    enteringRef.current = true;
     B(true);
     Err("");
     try {
       const u = await login(email.trim(), pass);
-      session(u);
-      stackSet(["Início"]);
+      let remote;
+      try {
+        remote = await request("/users/me/personalization");
+      } catch (e) {
+        logout();
+        throw e;
+      }
+      const resume = session(u, remote);
+      stackSet([resume ? "Aparência" : "Início"]);
     } catch (e) {
       Err(e.message);
     } finally {
+      enteringRef.current = false;
       B(false);
     }
   }
@@ -224,10 +287,14 @@ function Lume() {
         alive = false;
       };
     }
-    restoreSession().then((u) => {
+    restoreSession().then(async (u) => {
       if (!alive || !u) return;
-      session(u);
-      stackSet(["Início"]);
+      try {
+        const remote = await request("/users/me/personalization");
+        if (alive) stackSet([session(u, remote) ? "Aparência" : "Início"]);
+      } catch (e) {
+        if (alive) Err(e.message);
+      }
     });
     return () => {
       alive = false;
@@ -243,6 +310,10 @@ function Lume() {
   const page = stack[stack.length - 1];
   const [normalQuery, Q] = useState(""),
     [reviewSearch, reviewQuery] = useState("");
+  const [people, People] = useState(false),
+    [who, Who] = useState(""),
+    [term, Term] = useState("");
+
   const picking = page === "Resenha";
   const query = picking ? reviewSearch : normalQuery;
   const [num, N] = useState(""),
@@ -290,8 +361,22 @@ function Lume() {
   const scheme = useColorScheme();
   const dark = s.theme === "auto" ? scheme === "dark" : s.theme === "dark";
   const c = dark ? colors.escuro : colors.claro;
+  const readerStyle = {
+    "--ink": c.texto,
+    "--sub": c.suave,
+    "--green": c.verde,
+    "--card": c.card,
+    "--line": c.linha,
+    "--on": c.sobre,
+  };
   const serif = font ? "Fraunces_600SemiBold" : undefined;
+  const flow =
+    s.profile === "Iniciante"
+      ? allSteps.filter((x) => x !== "Já lidos" && x !== "Leitura atual")
+      : allSteps;
   const step = flow.indexOf(page);
+  const optional = step >= 0 && page !== "Perfil de leitor";
+  const setupBooks = page === "Já lidos" || page === "Leitura atual";
   const activeTab = page === "Nova resenha" ? "Resenha" : page;
   const tab = nav.some(([p]) => activeTab === p);
   function startReview(b: Book) {
@@ -306,9 +391,17 @@ function Lume() {
     stackSet((a) => [...a, p]);
   };
   const authStep = page === "Acesso" && mode !== "login";
-  const canBack = authStep || stack.length > 1;
+  const canBack =
+    authStep || stack.length > 1 || (page === "Aparência" && !!user);
   const back = () => {
-    if (publishing.current) return;
+    if (publishing.current || syncing.current) return;
+    if (page === "Aparência" && user && stack.length === 1) {
+      logout();
+      session(null);
+      stackSet(["Acesso"]);
+      return;
+    }
+
     if (page === "Acesso") {
       Err("");
       P("");
@@ -318,6 +411,25 @@ function Lume() {
   };
   function save(p: Partial<State>) {
     const updated = { ...s, ...p };
+    if (
+      user &&
+      !localSetup &&
+      s.done &&
+      step < 0 &&
+      Object.keys(p).some((k) =>
+        ["theme", "profile", "genres", "pages", "year", "read", "now"].includes(
+          k,
+        ),
+      )
+    ) {
+      const owner = key;
+      queue.current = queue.current
+        .then(() => owner === key && uploadSetup(updated))
+        .catch((e) => {
+          if (owner === key) Alert.alert(e.message);
+        });
+    }
+    if ("revealSpoilers" in p || "revealNotes" in p) Show([]);
     try {
       Storage.setItemSync(key, JSON.stringify(updated));
       set(updated);
@@ -340,7 +452,8 @@ function Lume() {
   useEffect(() => () => controller.current?.abort(), []);
   const timer = useRef(null);
   useEffect(() => {
-    if (page !== "Busca" && !picking) return;
+    if (page === "Busca" && people) return;
+    if (page !== "Busca" && !picking && !setupBooks) return;
     R([]);
     M("");
     if (query.trim().length !== 1)
@@ -349,7 +462,7 @@ function Lume() {
       clearTimeout(timer.current);
       controller.current?.abort();
     };
-  }, [page, query]);
+  }, [page, query, people]);
   async function find(auto = false) {
     clearTimeout(timer.current);
     controller.current?.abort();
@@ -380,8 +493,9 @@ function Lume() {
   const text = (v: string, size = 15, color = c.suave) => (
     <Text style={{ fontSize: size, lineHeight: size * 1.4, color }}>{v}</Text>
   );
-  const title = (v: string, size = 20) => (
+  const title = (v: string, size = 20, heading = false) => (
     <Text
+      accessibilityRole={heading ? "header" : undefined}
       style={{
         fontFamily: serif,
         fontSize: size,
@@ -401,11 +515,18 @@ function Lume() {
     gap: 10,
   };
   const input = { ...panel, color: c.texto, fontSize: 16 };
-  const btn = (v: string, onPress: () => void, outline = false) => (
+  const btn = (
+    v: string,
+    onPress: () => void,
+    outline = false,
+    disabled = false,
+  ) => (
     <Pressable
       key={v}
       accessibilityRole="button"
-      onPress={onPress}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={disabled ? undefined : onPress}
       style={({ pressed }) => ({
         borderRadius: 30,
         borderWidth: 1,
@@ -413,7 +534,7 @@ function Lume() {
         backgroundColor: outline ? "transparent" : c.verde,
         padding: 15,
         alignItems: "center",
-        opacity: pressed ? 0.7 : 1,
+        opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
       })}
     >
       <Text
@@ -618,7 +739,7 @@ function Lume() {
       >
         {cover(b)}
         <View style={{ flex: 1, gap: 2 }}>
-          {title(b.title, 18)}
+          {title(sanitizeDisplayText(b.title), 18)}
           {text(active ? "Em leitura" : authorsLabel, 13)}
           {metaParts.length > 0 && text(metaParts.join(" · "), 11, c.verde)}
         </View>
@@ -667,22 +788,49 @@ function Lume() {
       {goal("year", "Livros por ano")}
     </>
   );
-  function advance(skip = false) {
-    if (page === "Aparência") go("Perfil de leitor");
-    if (page === "Já lidos") {
-      if (skip) save({ read: [] });
-      go("Leitura atual");
+  async function advance() {
+    if (!optional) return;
+    if (page === "Metas") {
+      if (!profiles.includes(s.profile)) return go("Perfil de leitor");
+      if (syncing.current || !user) return;
+      syncing.current = true;
+      B(true);
+      try {
+        await queue.current;
+        if (!localSetup) await uploadSetup(s);
+        set({ ...s, done: true });
+        try {
+          Storage.setItemSync(key, JSON.stringify({ ...s, done: true }));
+        } catch {}
+        stackSet(["Início"]);
+      } catch (e) {
+        Alert.alert(e.message);
+      } finally {
+        syncing.current = false;
+        B(false);
+      }
+      return;
     }
-    if (page === "Leitura atual") {
-      if (skip) save({ now: null });
-      go("Metas");
+    const upcoming = flow[step + 1];
+    if (upcoming) {
+      Q("");
+      go(upcoming);
     }
-    if (
-      page === "Metas" &&
-      save({ done: true, ...(skip ? { pages: 0, year: 0 } : {}) })
-    )
-      stackSet(["Início"]);
   }
+  const setupSearch = (
+    <>
+      <TextInput
+        style={input}
+        placeholder="Buscar por título"
+        placeholderTextColor={c.suave}
+        value={query}
+        onChangeText={Q}
+        returnKeyType="search"
+        onSubmitEditing={() => find()}
+      />
+      {!!msg && text(msg, 14)}
+    </>
+  );
   function feed() {
     return (
       <>
@@ -724,7 +872,8 @@ function Lume() {
         {posts.map((post, i) => {
           const b = post.book || {},
             hidden =
-              (post.containsSpoilers || post.source === "note") &&
+              ((post.containsSpoilers && !s.revealSpoilers) ||
+                (post.source === "note" && !s.revealNotes)) &&
               !shown.includes(post.id);
           return (
             <View key={post.id + i} style={panel}>
@@ -738,7 +887,12 @@ function Lume() {
                 <span style={{ color: c.verde, "--green": c.verde }}>
                   <Follow name={post.user?.username} user={user} />
                 </span>
-                {text(new Date(post.createdAt).toLocaleDateString("pt-BR"), 12)}
+                {text(
+                  new Date(post.createdAt).toLocaleDateString(
+                    s.locale || "pt-BR",
+                  ),
+                  12,
+                )}
               </View>
               <Pressable
                 style={row}
@@ -772,6 +926,7 @@ function Lume() {
               {!hidden && (
                 <Actions
                   {...{ user, post, c, text, btn, input }}
+                  revealSpoilers={s.revealSpoilers}
                   enter={() => go("Acesso")}
                 />
               )}
@@ -807,19 +962,36 @@ function Lume() {
         if (mode !== "login")
           return (
             <Signup
-              {...{ c, mode, Mode, email, E, title, text, btn, input, Err }}
               initialToken={authTokenParam}
               initialNotice={error}
+              {...{
+                c,
+                mode,
+                Mode,
+                email,
+                E,
+                title,
+                text,
+                btn,
+                input,
+                Err,
+                personalize,
+                registration,
+              }}
             />
           );
         return (
-          <View style={{ flex: 1, justifyContent: "center", gap: 18 }}>
-            {title("Entre para continuar lendo", 28)}
-            {text(
-              "Use sua conta do Lume ou explore o catálogo como visitante.",
-            )}
+          <View style={{ flex: 1, justifyContent: "center", gap: 15 }}>
+            <View style={{ gap: 10, marginBottom: 12 }}>
+              {title("Sua vida em livros.", 30, true)}
+              {text(
+                "Registre suas leituras, descubra novas histórias e acompanhe seus amigos.",
+                16,
+              )}
+            </View>
             <TextInput
               style={input}
+              accessibilityLabel="E-mail"
               autoCapitalize="none"
               keyboardType="email-address"
               autoComplete="email"
@@ -828,16 +1000,40 @@ function Lume() {
               placeholder="E-mail"
               placeholderTextColor={c.suave}
             />
-            <TextInput
-              style={input}
-              secureTextEntry
-              autoComplete="current-password"
-              value={pass}
-              onChangeText={P}
-              onSubmitEditing={enter}
-              placeholder="Senha"
-              placeholderTextColor={c.suave}
-            />
+            <View style={{ position: "relative", justifyContent: "center" }}>
+              <TextInput
+                style={[input, { paddingRight: 52 }]}
+                accessibilityLabel="Senha"
+                secureTextEntry={!showPass}
+                autoComplete="current-password"
+                value={pass}
+                onChangeText={P}
+                onSubmitEditing={enter}
+                placeholder="Senha"
+                placeholderTextColor={c.suave}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={
+                  showPass ? "Ocultar senha" : "Mostrar senha"
+                }
+                onPress={() => setShowPass((v) => !v)}
+                style={{
+                  position: "absolute",
+                  right: 6,
+                  width: 44,
+                  height: 44,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                {showPass ? (
+                  <EyeOff size={20} color={c.suave} />
+                ) : (
+                  <Eye size={20} color={c.suave} />
+                )}
+              </Pressable>
+            </View>
             {!!error && (
               <View style={{ gap: 10 }}>
                 {text(
@@ -889,7 +1085,7 @@ function Lume() {
                   )}
               </View>
             )}
-            {btn(busy ? "Entrando…" : "Entrar", enter)}
+            {btn(busy ? "Entrando…" : "Entrar", enter, false, busy)}
             {!busy &&
               btn(
                 "Criar conta",
@@ -897,6 +1093,7 @@ function Lume() {
                   P("");
                   Err("");
                   setAuthTokenParam("");
+                  registered(null);
                   Mode("signup");
                 },
                 true,
@@ -912,18 +1109,34 @@ function Lume() {
                 },
                 true,
               )}
-            {!busy &&
-              btn(
-                "Explorar sem conta",
-                () => {
+            {!busy && (
+              <Pressable
+                accessibilityRole="link"
+                style={{ alignSelf: "center", paddingVertical: 6 }}
+                onPress={() => {
+                  P("");
+                  Err("");
+                  registered(null);
+                  Mode("verify");
+                }}
+              >
+                {text("Confirmar e-mail ou reenviar link", 14, c.verde)}
+              </Pressable>
+            )}
+            {!busy && (
+              <Pressable
+                accessibilityRole="link"
+                style={{
+                  alignSelf: "center",
+                  minHeight: 44,
+                  justifyContent: "center",
+                }}
+                onPress={() => {
                   session(null);
                   stackSet(["Início"]);
-                },
-                true,
-              )}
-            {!busy && (
-              <Pressable onPress={() => go("Aparência")}>
-                {text("Personalizar experiência", 15, c.verde)}
+                }}
+              >
+                {text("Explorar sem conta", 13, c.suave)}
               </Pressable>
             )}
           </View>
@@ -931,7 +1144,12 @@ function Lume() {
       case "Aparência":
         return (
           <>
-            {text("Escolha uma opção para ver como fica.", 16)}
+            {text(
+              localSetup
+                ? "Escolha um tema. Neste teste, suas preferências ficam neste aparelho."
+                : "Escolha um tema. Suas preferências ficam salvas na sua conta.",
+              16,
+            )}
             {appearance}
             {text("Você pode mudar o tema em Configurações.", 14)}
           </>
@@ -953,12 +1171,62 @@ function Lume() {
                   "A leitura já faz parte da minha rotina.",
                 ][i],
                 () => {
-                  save({ profile: p });
-                  go(next(p));
+                  if (save({ profile: p })) go("Gêneros favoritos");
                 },
                 p === s.profile,
               ),
             )}
+          </>
+        );
+      case "Gêneros favoritos":
+        return (
+          <>
+            {text(
+              "Escolha até cinco. Você pode mudar depois em Preferências de leitura.",
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
+              {[
+                "Romance",
+                "Terror",
+                "Fantasia",
+                "Ficção científica",
+                "Suspense",
+                "Biografia",
+                "História",
+                "Poesia",
+                "Não ficção",
+                "Quadrinhos",
+              ].map((g) => {
+                const list = s.genres || [],
+                  active = list.includes(g);
+                return (
+                  <button
+                    key={g}
+                    aria-pressed={active}
+                    disabled={!active && list.length >= 5}
+                    onClick={() =>
+                      save({
+                        genres: active
+                          ? list.filter((v) => v !== g)
+                          : [...list, g],
+                      })
+                    }
+                    style={{
+                      padding: "12px 16px",
+                      borderRadius: 24,
+                      border: "1px solid " + c.linha,
+                      background: active ? c.verde : c.card,
+                      color: active ? c.sobre : c.texto,
+                      font: "500 15px system-ui",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {active ? "✓ " : ""}
+                    {g}
+                  </button>
+                );
+              })}
+            </div>
           </>
         );
       case "Já lidos":
@@ -967,6 +1235,8 @@ function Lume() {
             {text(
               "Marque quantos quiser para começar seu diário. Você pode avaliar depois.",
             )}
+            {setupSearch}
+            {s.read.length > 0 && text("Selecionados: " + s.read.length, 14)}
             <View
               style={{
                 flexDirection: "row",
@@ -975,7 +1245,7 @@ function Lume() {
                 rowGap: 12,
               }}
             >
-              {samples.map((b) => {
+              {results.slice(0, 6).map((b) => {
                 const yes = s.read.some((x) => x.id === b.id);
                 return (
                   <Pressable
@@ -1026,7 +1296,9 @@ function Lume() {
             {text(
               "Selecione um livro para acompanhar seu progresso na tela inicial.",
             )}
-            {samples.map((b) => book(b, true))}
+            {setupSearch}
+            {s.now && text("Em leitura: " + s.now.title, 14)}
+            {results.slice(0, 5).map((b) => book(b, true))}
           </>
         );
       case "Metas":
@@ -1042,55 +1314,123 @@ function Lume() {
       case "Editar perfil":
         return screen();
       case "Configurações":
+      case "Sessões e segurança":
+      case "Dados e encerramento":
+      case "Preferências de leitura":
+      case "Idioma e região":
+      case "Visibilidade do conteúdo":
+      case "Spoilers e conteúdo":
+      case "Notificações":
+      case "Importar histórico":
+      case "Ajuda e suporte":
         return (
-          <>
-            {title("Hábitos")}
-            {btn(
-              s.hideHabit ? "Mostrar sequência" : "Ocultar sequência",
-              () => save({ hideHabit: !s.hideHabit }),
-              true,
-            )}
-            {title("Aparência")}
-            {appearance}
-            {title("Metas")}
-            {goals}
-            {title("Perfil de leitor")}
-            {profiles.map((p) =>
-              btn(p, () => save({ profile: p }), p !== s.profile),
-            )}
-            {btn("Concluir", back)}
-          </>
+          <SettingsPage
+            key={page}
+            {...{ page, c, s, user, go, save, profiles, goals }}
+            exit={(deleted) => {
+              if (deleted === true) {
+                try {
+                  window.deviceStore.setItem(key, "null");
+                } catch {}
+              }
+              logout();
+              session(null);
+              stackSet(["Acesso"]);
+            }}
+          />
+        );
+      case "Leitor":
+        return (
+          <div className="journal" style={readerStyle}>
+            <ReaderPage
+              name={who}
+              user={user}
+              go={go}
+              open={j.open}
+              cover={cover}
+            />
+          </div>
         );
       case "Resenha":
       case "Busca":
         return (
           <>
-            {text(
-              picking
-                ? "Busque o livro que você quer avaliar."
-                : server
-                  ? "Abra um livro para ver sinopse, notas e resenhas."
-                  : "Catálogo de demonstração · Toque para começar a ler.",
+            {!picking && (
+              <div className="journal" style={readerStyle}>
+                <div className="readerTabs">
+                  {["Livros", "Usuários"].map((label, i) => (
+                    <button
+                      key={label}
+                      aria-pressed={people === !!i}
+                      className={people === !!i ? "primary" : ""}
+                      onClick={() => People(!!i)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {people && (
+                  <ReaderSearch
+                    query={term}
+                    change={Term}
+                    visit={(name) => {
+                      Who(name);
+                      go(name === user?.username ? "Perfil" : "Leitor");
+                    }}
+                  />
+                )}
+              </div>
             )}
-            <TextInput
-              style={input}
-              value={query}
-              onChangeText={picking ? reviewQuery : Q}
-              autoFocus={picking}
-              placeholder="Buscar por título"
-              placeholderTextColor={c.suave}
-              returnKeyType="search"
-              onSubmitEditing={() => find()}
-            />
-            {btn("Buscar", () => find())}
-            {msg ? text(msg) : null}
-            {results.map((b) => (
-              <View key={b.id} style={{ gap: 6 }}>
-                {book(b, true)}
-                {b.id.startsWith("demo-") &&
-                  text("Catálogo externo · disponível no diário local", 12)}
-              </View>
-            ))}
+            {(picking || !people) && (
+              <>
+                {text(
+                  picking
+                    ? "Busque o livro que você quer avaliar."
+                    : server
+                      ? "Abra um livro para ver sinopse, notas e resenhas."
+                      : "Catálogo de demonstração · Toque para começar a ler.",
+                )}
+                <View style={{ position: "relative", justifyContent: "center" }}>
+                  <TextInput
+                    style={[input, query ? { paddingRight: 50 } : null]}
+                    accessibilityLabel="Buscar por título ou autor"
+                    value={query}
+                    onChangeText={picking ? reviewQuery : Q}
+                    autoFocus={picking}
+                    placeholder="Buscar por título ou autor"
+                    placeholderTextColor={c.suave}
+                    returnKeyType="search"
+                    onSubmitEditing={() => find()}
+                  />
+                  {!!query && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Limpar busca"
+                      onPress={() => (picking ? reviewQuery("") : Q(""))}
+                      style={{
+                        position: "absolute",
+                        right: 6,
+                        width: 44,
+                        height: 44,
+                        alignItems: "center",
+                        justifyContent: "center",
+                      }}
+                    >
+                      <X size={18} color={c.suave} />
+                    </Pressable>
+                  )}
+                </View>
+                {btn("Buscar", () => find())}
+                {msg ? text(msg) : null}
+                {results.map((b) => (
+                  <View key={b.id} style={{ gap: 6 }}>
+                    {book(b, true)}
+                    {b.id.startsWith("demo-") &&
+                      text("Catálogo externo · disponível no diário local", 12)}
+                  </View>
+                ))}
+              </>
+            )}
           </>
         );
       case "Perfil":
@@ -1280,6 +1620,7 @@ function Lume() {
         return (
           <>
             {screen()}
+            <Reminder {...{ s, save }} />
             {feed()}
           </>
         );
@@ -1334,10 +1675,10 @@ function Lume() {
             Lume
           </Text>
           <View style={{ width: 88, alignItems: "flex-end" }}>
-            {step >= 2 ? (
+            {optional ? (
               <Pressable
                 style={{ minHeight: 44, justifyContent: "center" }}
-                onPress={() => advance(true)}
+                onPress={() => advance()}
               >
                 {text("Pular", 15, c.verde)}
               </Pressable>
@@ -1378,34 +1719,37 @@ function Lume() {
                 ))}
               </View>
               {text(
-                [
-                  "APARÊNCIA",
-                  "SEU PERFIL",
-                  "SUA ESTANTE",
-                  "LEITURA ATUAL",
-                  "SUAS METAS",
-                ][step],
+                page.toLocaleUpperCase("pt-BR") +
+                  " · " +
+                  (optional ? "OPCIONAL" : "OBRIGATÓRIO"),
                 12,
                 c.verde,
               )}
-              {title(titles[page]!, 31)}
+              {title(titles[page]!, 31, true)}
             </>
           ) : page !== "Acesso" ? (
             page === "Livro" ? null : (
-              title(picking ? "Buscar livro" : page, 31)
+              title(picking ? "Buscar livro" : page, 31, true)
             )
           ) : null}
           {content()}
-          {step >= 0 && step !== 1 && (
+          {optional && (
             <View style={{ marginTop: "auto", paddingTop: 18 }}>
-              {btn(step === 4 ? "Começar a usar o Lume" : "Continuar", () =>
-                advance(),
+              {btn(
+                page === "Metas"
+                  ? busy
+                    ? "Salvando…"
+                    : "Começar a usar o Lume"
+                  : "Continuar",
+                () => advance(),
               )}
             </View>
           )}
         </ScrollView>
         {(tab || page === "Livro") && (
           <View
+            accessibilityRole="tablist"
+            accessibilityLabel="Navegação principal"
             style={[
               panel,
               row,
@@ -1424,7 +1768,7 @@ function Lume() {
                 accessibilityRole="tab"
                 accessibilityState={{ selected: p === activeTab }}
                 onPress={() => {
-                  if (publishing.current) return;
+                  if (publishing.current || syncing.current) return;
                   N("");
                   if (p === "Biblioteca") j.resetShelf();
                   if (page === p) return;
@@ -1462,7 +1806,7 @@ function Lume() {
                   color={p === activeTab ? c.sobre : c.suave}
                   strokeWidth={p === activeTab ? 2.3 : 1.7}
                 />
-                {text(p, 10, p === activeTab ? c.sobre : c.suave)}
+                {text(p, 11, p === activeTab ? c.sobre : c.suave)}
               </Pressable>
             ))}
           </View>

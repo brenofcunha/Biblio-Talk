@@ -150,3 +150,63 @@ func TestGroupByWorkPreservesUploadedCover(t *testing.T) {
 		t.Fatalf("uploaded cover was overwritten: got %v", groups[0].Canonical.CoverURL)
 	}
 }
+
+func TestSanitizeDisplayTextAndInferWorkLanguage(t *testing.T) {
+	dirty := "\u0098O \u009cHobbit ou ida e volta"
+	if got := SanitizeDisplayText(dirty); got != "O Hobbit ou ida e volta" {
+		t.Fatalf("SanitizeDisplayText(%q) = %q, want %q", dirty, got, "O Hobbit ou ida e volta")
+	}
+	if got := InferWorkLanguage("The Hobbit", []string{"eng", "por", "spa"}, true); got != "en" {
+		t.Fatalf("InferWorkLanguage(The Hobbit) = %q, want en", got)
+	}
+	if got := InferWorkLanguage("Le petit prince", []string{"fre", "por"}, true); got != "fr" {
+		t.Fatalf("InferWorkLanguage(Le petit prince) = %q, want fr", got)
+	}
+	if got := InferWorkLanguage("O Pequeno Príncipe", []string{"eng", "por"}, true); got != "pt" {
+		t.Fatalf("InferWorkLanguage(O Pequeno Príncipe) = %q, want pt", got)
+	}
+	if !LooksEnglishProse("One evening just lately, as I was coming back from town to Engenho Novo on the Central line train, I met a young man from this neighborhood.") {
+		t.Fatalf("expected English Penguin Classics prose to be detected")
+	}
+	if LooksEnglishProse("Uma noite destas, vindo da cidade para o Engenho Novo, encontrei no trem da Central um rapaz aqui do bairro.") {
+		t.Fatalf("Portuguese prose falsely flagged as English")
+	}
+	if HasValidCoverURL(strPtr("http://localhost:3000/uploads/book-covers/abc.jpg")) {
+		t.Fatalf("localhost cover URL should not be considered valid")
+	}
+}
+
+func TestGroupByWorkRanksClassicAboveHomonymAndPrefersPTBlurb(t *testing.T) {
+	homonym := models.Book{
+		ExternalAPIID: strPtr("ol-valerie"),
+		Title:         "Pequeno príncipe",
+		Authors:       []string{"Valérie Latour-Burney"},
+		Language:      strPtr("pt"),
+		ISBN13:        strPtr("9780000000001"),
+	}
+	classic1 := models.Book{
+		ExternalAPIID: strPtr("gb-saint-1"),
+		Title:         "O Pequeno Príncipe",
+		Authors:       []string{"Antoine de Saint-Exupéry"},
+		CoverURL:      strPtr("https://books.googleusercontent.com/pp1.jpg"),
+		Language:      strPtr("pt-BR"),
+		ISBN13:        strPtr("9788595081512"),
+		Description:   strPtr("Um piloto cai no deserto do Saara e conhece um pequeno príncipe."),
+	}
+	classic2 := models.Book{
+		ExternalAPIID: strPtr("ol-saint-2"),
+		Title:         "O Pequeno Príncipe",
+		Authors:       []string{"Antoine de Saint-Exupéry"},
+		CoverURL:      strPtr("https://covers.openlibrary.org/b/id/111-L.jpg"),
+		Language:      strPtr("pt"),
+		ISBN13:        strPtr("9788522031443"),
+	}
+	groups := GroupByWork([]models.Book{homonym, classic1, classic2}, "Pequeno príncipe")
+	if len(groups) != 2 {
+		t.Fatalf("len(groups) = %d, want 2", len(groups))
+	}
+	if groups[0].Canonical.Authors[0] != "Antoine de Saint-Exupéry" {
+		t.Fatalf("expected Saint-Exupéry first, got %v", groups[0].Canonical.Authors)
+	}
+}
+

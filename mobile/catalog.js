@@ -1,16 +1,27 @@
 import {
   cleanAuthors,
   dedupeBooksByWork,
+  inferWorkLanguage,
   isPortugueseLanguage,
+  looksEnglishProse,
   normalizeLanguage,
+  sanitizeDisplayText,
   scoreBook,
 } from "./model";
 
-async function fetchJSON(url, timeoutMs = 3500) {
+let gbRateLimitedUntil = 0;
+
+async function fetchJSON(url, timeoutMs = 2500) {
+  const isGB = url.includes("googleapis.com/books/");
+  if (isGB && Date.now() < gbRateLimitedUntil) return null;
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
     const res = await fetch(url, { signal: ac.signal });
+    if (res.status === 429 && isGB) {
+      gbRateLimitedUntil = Date.now() + 2 * 60 * 1000;
+      return null;
+    }
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -23,7 +34,8 @@ async function fetchJSON(url, timeoutMs = 3500) {
 function mapGoogleBooks(d, fallbackLang = "") {
   return (d?.items || [])
     .map(({ id, volumeInfo: b }) => {
-      if (!b?.title) return null;
+      const cleanTitle = sanitizeDisplayText(b?.title);
+      if (!cleanTitle) return null;
       const ids = (b.industryIdentifiers || []).map((x) => x.identifier).filter(Boolean);
       const isbn13 = ids.find((x) => x.replace(/[-\s]/g, "").length === 13) || null;
       const rawCover = b.imageLinks?.thumbnail || b.imageLinks?.smallThumbnail || "";
@@ -32,15 +44,15 @@ function mapGoogleBooks(d, fallbackLang = "") {
         : undefined;
       return {
         id: "demo-gb-" + id,
-        title: b.title,
+        title: cleanTitle,
         authors: cleanAuthors(b.authors || []),
         pageCount: b.pageCount || null,
-        publisher: b.publisher || null,
+        publisher: b.publisher ? sanitizeDisplayText(b.publisher) : null,
         publishYear: b.publishedDate ? Number(b.publishedDate.slice(0, 4)) || null : null,
         isbn: ids[0] || null,
         isbn13,
         language: normalizeLanguage(b.language || fallbackLang) || null,
-        description: b.description || null,
+        description: b.description ? sanitizeDisplayText(b.description) : null,
         coverUrl,
         source: "google_books",
       };
@@ -51,28 +63,35 @@ function mapGoogleBooks(d, fallbackLang = "") {
 function mapOpenLibrary(d, fallbackLang = "") {
   return (d?.docs || [])
     .map((b) => {
-      if (!b?.title || !b?.key) return null;
+      const cleanTitle = sanitizeDisplayText(b?.title);
+      if (!cleanTitle || !b?.key) return null;
       const langs = Array.isArray(b.language) ? b.language : [];
-      const pt = langs.find((l) => isPortugueseLanguage(l));
-      const lang = normalizeLanguage(pt || langs[0] || fallbackLang) || null;
+      const lang =
+        inferWorkLanguage(cleanTitle, langs, isPortugueseLanguage(fallbackLang)) || null;
       const isbns = Array.isArray(b.isbn) ? b.isbn : [];
       const isbn13 = isbns.find((x) => String(x).replace(/[-\s]/g, "").length === 13) || null;
+      const rawDesc = Array.isArray(b.first_sentence)
+        ? sanitizeDisplayText(b.first_sentence[0])
+        : "";
+      const description =
+        rawDesc && (!isPortugueseLanguage(lang) || !looksEnglishProse(rawDesc))
+          ? rawDesc
+          : null;
       return {
         id: "demo-ol-" + b.key.split("/").pop(),
-        title: b.title,
+        title: cleanTitle,
         authors: cleanAuthors(b.author_name || []),
         pageCount: b.number_of_pages_median || null,
-        publisher: b.publisher?.[0] || null,
+        publisher: b.publisher?.[0] ? sanitizeDisplayText(b.publisher[0]) : null,
         publishYear: b.first_publish_year || null,
         isbn: isbns[0] || null,
         isbn13,
         language: lang,
-        description: Array.isArray(b.first_sentence) ? b.first_sentence[0] : null,
+        description,
+        // Only use verified cover_i to avoid 404 console errors on speculative ISBN URLs
         coverUrl: b.cover_i
           ? "https://covers.openlibrary.org/b/id/" + b.cover_i + "-M.jpg"
-          : isbn13
-            ? "https://covers.openlibrary.org/b/isbn/" + isbn13 + "-M.jpg?default=false"
-            : undefined,
+          : undefined,
         source: "open_library",
       };
     })

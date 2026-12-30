@@ -1,3 +1,4 @@
+import { Requests } from "./readers";
 import { Portrait, Network, Editor } from "./social";
 import React, { useState, useEffect } from "react";
 import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
@@ -15,7 +16,10 @@ import {
   cleanAuthors,
   formatLanguageBadge,
   hasValidCoverUrl,
+  isPortugueseLanguage,
+  looksEnglishProse,
   normalizeLanguage,
+  sanitizeDisplayText,
 } from "./model";
 const labels = [
   "Quero ler",
@@ -42,10 +46,23 @@ export function useJournal({
   useEffect(() => {
     setRemote(null);
     report("");
-    if (!user || page !== "Perfil") return;
+    if (page === "Editar perfil" && !user)
+      change({ ...s.bio, name: s.bio?.name || "" });
+    if (!user || !["Perfil", "Editar perfil"].includes(page)) return;
     let live = true;
     request("/users/" + encodeURIComponent(user.username))
-      .then((p) => live && setRemote(p))
+      .then((p) => {
+        if (!live) return;
+        setRemote(p);
+        if (page === "Editar perfil")
+          change({
+            name: p.displayName || p.username,
+            description: p.bio || "",
+            place: p.location || "",
+            avatarUrl: p.avatarUrl,
+            bannerUrl: p.bannerUrl,
+          });
+      })
       .catch((e) => live && report(e.message));
     return () => {
       live = false;
@@ -71,11 +88,80 @@ export function useJournal({
     events = [],
     notes = [],
     lists = [],
-    favorite = [],
+    favorite: localFavorites = [],
     bio: localBio = {},
     shelf = {},
     pos = {},
   } = s;
+  const [synced, Synced] = useState(null),
+    [favBusy, FavBusy] = useState(false),
+    [favError, FavError] = useState("");
+  const favorite = user
+    ? synced?.uid === user.id
+      ? synced.books
+      : []
+    : localFavorites;
+  useEffect(() => {
+    FavError("");
+    if (!user) {
+      Synced(null);
+      return;
+    }
+    if (page !== "Livro" && page !== "Perfil") return;
+    let live = true;
+    Synced(null);
+    request("/auth/me")
+      .then(async (me) => {
+        const ids = me.top4BookIds ?? me.pinnedBookIds ?? [];
+        const books = await Promise.all(
+          ids.slice(0, 4).map(async (id) => {
+            const b = await request("/books/" + id);
+            return b.book || b;
+          }),
+        );
+        if (live) Synced({ uid: user.id, books });
+      })
+      .catch(() => live && FavError("Não foi possível carregar os favoritos."));
+    return () => {
+      live = false;
+    };
+  }, [user, page]);
+  async function favoriteBook(book) {
+    const adding = !favorite.some((x) => x.id === book.id);
+    if (adding && favorite.length >= 4)
+      return FavError(
+        "Você já escolheu quatro. Remova um favorito para incluir outro.",
+      );
+    const books = toggle(favorite, book);
+    if (!user) return go("Acesso");
+    if (adding && book.id.startsWith("demo-"))
+      return FavError(
+        "Escolha uma edição do catálogo do Lume para salvar na conta.",
+      );
+    FavBusy(true);
+    FavError("");
+    try {
+      await request("/users/me/favorites", {
+        method: "PUT",
+        body: JSON.stringify({ bookIds: books.map((x) => x.id) }),
+      });
+      Synced({ uid: user.id, books });
+    } catch (e) {
+      FavError(e.message);
+    } finally {
+      FavBusy(false);
+    }
+  }
+  const favButton = (b, fav) => (
+    <button
+      className="favAction"
+      aria-pressed={fav}
+      disabled={favBusy || (!!user && synced?.uid !== user.id)}
+      onClick={() => favoriteBook(b)}
+    >
+      {fav ? "★ Remover dos favoritos" : "☆ Adicionar aos favoritos"}
+    </button>
+  );
   const bio = remote
     ? {
         name: remote.displayName,
@@ -491,7 +577,7 @@ export function useJournal({
   const event = (e, i) => (
     <button className="item" key={i} onClick={() => open(e.book)}>
       <small>
-        {new Date(e.time).toLocaleDateString("pt-BR")} · {e.what}
+        {new Date(e.time).toLocaleDateString(s.locale || "pt-BR")} · {e.what}
       </small>
       <h3>{e.book.title}</h3>
       {e.seconds > 0 && <small>{e.seconds} s de leitura</small>}
@@ -503,7 +589,7 @@ export function useJournal({
       <section key={n.time}>
         <h3>{n.book.title}</h3>
         <small>
-          {new Date(n.time).toLocaleDateString("pt-BR")}
+          {new Date(n.time).toLocaleDateString(s.locale || "pt-BR")}
           {n.page ? " · Página " + n.page : ""}
         </small>
         {n.body}
@@ -744,7 +830,7 @@ export function useJournal({
         <>
           <div className="hero">
             {cover(b, true)}
-            <h2>{b.title}</h2>
+            <h2>{sanitizeDisplayText(b.title)}</h2>
             <small>{heroAuthors}</small>
             {(heroMeta.length > 0 || heroLangBadge) && (
               <div className="heroMeta">
@@ -760,6 +846,8 @@ export function useJournal({
               </div>
             )}
           </div>
+          {favButton(b, fav)}
+          {favError && <small role="alert">{favError}</small>}
           <section className="ratingPanel">
             <div className="scoreRow">
               <div
@@ -795,7 +883,7 @@ export function useJournal({
               </div>
             </div>
             <small>
-              {count.toLocaleString("pt-BR")}{" "}
+              {count.toLocaleString(s.locale || "pt-BR")}{" "}
               {count === 1 ? "avaliação" : "avaliações"}
             </small>
             {error && <small>{error}</small>}
@@ -803,7 +891,10 @@ export function useJournal({
               <small>Carregando detalhes…</small>
             )}
           </section>
-          {b.description && <Synopsis key={b.id} value={b.description} />}
+          {b.description &&
+            !(isPortugueseLanguage(b.language) && looksEnglishProse(b.description)) && (
+              <Synopsis key={b.id} value={sanitizeDisplayText(b.description)} />
+            )}
           <button
             className="primary"
             disabled={pending || loading}
@@ -913,7 +1004,7 @@ export function useJournal({
                   <strong>{String(r.rating).replace(".", ",")} ★</strong>
                 )}
               </div>
-              {r.containsSpoilers ? (
+              {r.containsSpoilers && !s.revealSpoilers ? (
                 <details>
                   <summary>Revelar spoiler</summary>
                   {r.reviewText}
@@ -930,17 +1021,8 @@ export function useJournal({
             </section>
           ))}
           <details>
-            <summary>Favoritos, listas e anotações</summary>
+            <summary>Listas e anotações</summary>
             <div className="grow">
-              <button
-                onClick={() => {
-                  if (!fav && favorite.length >= 4)
-                    return alert("Escolha até quatro favoritos.");
-                  save({ favorite: toggle(favorite, b) });
-                }}
-              >
-                {fav ? "★ Remover dos favoritos" : "☆ Adicionar aos favoritos"}
-              </button>
               <details>
                 <summary>Adicionar a uma lista</summary>
                 <section>
@@ -1097,19 +1179,35 @@ export function useJournal({
     if (page === "Editar perfil")
       return wrap(
         <>
-          <Editor
-            {...{ form, change, user }}
-            commit={(next, savedRemote, opts) => {
-              if (savedRemote) {
-                setRemote((old) => ({ ...(old || {}), ...savedRemote }));
-                bump((x) => x + 1);
-              }
-              const ok = save({ bio: next });
-              if (ok && opts?.navigateBack !== false) {
-                stackSet((v) => v.slice(0, -1));
-              }
-            }}
-          />
+          {user && (
+            <small>
+              Conta @{user.username} · O nome de exibição pode ser alterado
+              abaixo.
+            </small>
+          )}
+          {user && !remote ? (
+            problem ? (
+              <button onClick={() => bump((x) => x + 1)}>
+                Recarregar perfil
+              </button>
+            ) : (
+              <small>Carregando perfil…</small>
+            )
+          ) : (
+            <Editor
+              {...{ form, change, user }}
+              commit={(next, savedRemote, opts) => {
+                if (savedRemote) {
+                  setRemote((old) => ({ ...(old || {}), ...savedRemote }));
+                  bump((x) => x + 1);
+                }
+                const ok = save({ bio: next });
+                if (ok && opts?.navigateBack !== false) {
+                  stackSet((v) => v.slice(0, -1));
+                }
+              }}
+            />
+          )}
         </>,
       );
     if (page === "Perfil") {
@@ -1152,9 +1250,11 @@ export function useJournal({
               Editar perfil
             </button>
           </section>
-          <h3>Estante em destaque</h3>
+          {user && <Requests reload={() => bump((x) => x + 1)} />}
+          <h3>Livros favoritos · {favorite.length}/4</h3>
+          {favError && <small role="alert">{favError}</small>}
           {favorite.length ? (
-            <div className="chips highlights">
+            <div className="readerGrid">
               {favorite.map((b) => (
                 <button
                   className="plain"
@@ -1169,7 +1269,7 @@ export function useJournal({
             </div>
           ) : (
             <small>
-              Adicione até quatro favoritos na página de cada livro.
+              Na página de um livro, toque em ☆ Adicionar aos favoritos.
             </small>
           )}
           <section>

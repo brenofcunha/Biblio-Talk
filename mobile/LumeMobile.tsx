@@ -55,7 +55,7 @@ export default function Mobile() {
     }
     if (
       !Number.isSafeInteger(id) ||
-      !/^\/api\/v1\/(auth|books|feed|users|shelf|library|notes|logs|catalog)([/?]|$)/.test(
+      !/^\/api\/v1\/(auth|books|feed|users|shelf|library|notes|logs|bug-reports|catalog)([/?]|$)/.test(
         path,
       ) ||
       !base.startsWith("https://")

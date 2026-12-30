@@ -91,15 +91,23 @@ func (s *UserService) GetPublicProfileForViewer(ctx context.Context, viewerID, u
 	}
 
 	if !canViewFull {
+        if viewerID!=""{
+            pending,err:=s.users.HasPending(ctx,viewerID,user.ID)
+            if err!=nil{return nil,err}
+            profile["followRequested"]=pending
+        }
+        for _,k:=range []string{"bio","location","favoriteGenres","bannerUrl","booksReadCount","publicNotesCount","showActivity","showNotes","showAnnualGoal","createdAt"}{delete(profile,k)}
 		return profile, nil
 	}
 
-	// Pinned showcase books
+	privacy,privacyErr:=s.users.GetPrivacy(ctx,user.ID)
+    // Pinned showcase books
 	pinnedIDs := user.PinnedBookIDs
 	if len(pinnedIDs) == 0 && len(user.Top4BookIDs) > 0 {
 		pinnedIDs = user.Top4BookIDs
 	}
-	pinnedBooks, err := s.users.ListBooksByIDsOrdered(ctx, pinnedIDs)
+	if !isOwner && (privacyErr!=nil || privacy.Favorites!="public"){pinnedIDs=nil}
+    pinnedBooks, err := s.users.ListBooksByIDsOrdered(ctx, pinnedIDs)
 	if err == nil {
 		profile["pinnedBooks"] = pinnedBooks
 	} else {
@@ -111,7 +119,8 @@ func (s *UserService) GetPublicProfileForViewer(ctx context.Context, viewerID, u
 	if err != nil {
 		shelfBooks = []map[string]interface{}{}
 	}
-	profile["shelf"] = shelfBooks
+	if !isOwner && (privacyErr!=nil || privacy.Shelf!="public"){shelfBooks=nil}
+    profile["shelf"] = shelfBooks
 
 	if user.ShowActivity || isOwner {
 		currentlyReading := []map[string]interface{}{}
@@ -134,7 +143,7 @@ func (s *UserService) GetPublicProfileForViewer(ctx context.Context, viewerID, u
 		}
 	}
 
-	if !isOwner && viewerID != "" {
+	if !isOwner && viewerID != "" && privacyErr==nil && privacy.Shelf=="public" {
 		if common, err := s.users.ListCommonShelfBooks(ctx, viewerID, user.ID, 12); err == nil {
 			profile["commonBooks"] = common
 		} else {
