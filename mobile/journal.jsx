@@ -122,6 +122,8 @@ export function useJournal({
     [warning, warn] = useState(""),
     [pending, wait] = useState(false);
   const owner = React.useRef(user);
+  const latest = React.useRef(null);
+  latest.current = { shelf, save };
   useEffect(() => {
     owner.current = user;
     cache({});
@@ -166,7 +168,9 @@ export function useJournal({
               book = { ...e.book, title: "Livro indisponível" };
             }
             if (!ac.signal.aborted)
-              cache((old) => ({ ...old, [id]: { ...old[id], book } }));
+              cache((old) =>
+                old[id] ? { ...old, [id]: { ...old[id], book } } : old,
+              );
           }),
         );
     });
@@ -192,6 +196,43 @@ export function useJournal({
       cache((old) => ({ ...old, [b.id]: { book: b, status: v } }));
     }
     move(b, v);
+  }
+  async function removeWanted(b) {
+    if (pending || loading || status(b) !== "Quero ler") return;
+    warn("");
+    if (user && !b.id.startsWith("demo-")) {
+      if (account[b.id] && account[b.id].status !== "Quero ler") {
+        warn("O status da conta mudou. Confira a estante antes de remover.");
+        return;
+      }
+      wait(true);
+      try {
+        if (!account[b.id]) {
+          const items = await request(
+            "/users/" + encodeURIComponent(user.username) + "/shelf?status=tbr",
+          );
+          if (owner.current !== user) return;
+          if ((items || []).some((x) => (x.bookId || x.book?.id) === b.id))
+            await request("/shelf/" + encodeURIComponent(b.id), {
+              method: "DELETE",
+            });
+        } else
+          await request("/shelf/" + encodeURIComponent(b.id), {
+            method: "DELETE",
+          });
+      } catch (e) {
+        if (owner.current === user)
+          warn("Não foi possível remover o livro. " + e.message);
+        return;
+      } finally {
+        if (owner.current === user) wait(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) => withoutBook(old, b.id));
+    }
+    const current = latest.current;
+    if (current.shelf[b.id]?.status === "Quero ler")
+      current.save({ shelf: withoutBook(current.shelf, b.id) });
   }
   function resetShelf() {
     tab("Estante");
@@ -764,6 +805,16 @@ export function useJournal({
                         <option key={v}>{v}</option>
                       ))}
                     </select>
+                    {status(b) === "Quero ler" && (
+                      <RemoveBook
+                        book={b}
+                        name="Quero ler"
+                        disabled={
+                          pending || loading || b.title === "Carregando…"
+                        }
+                        remove={() => removeWanted(b)}
+                      />
+                    )}
                     {s.now?.id === b.id && (
                       <button
                         className="plain session"
@@ -792,7 +843,18 @@ export function useJournal({
                   <h3>
                     {l.name} · {l.items.length}
                   </h3>
-                  {l.items.map((b) => book(b))}
+                  {l.items.map((b) => (
+                    <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                      {book(b)}
+                      <RemoveBook
+                        book={b}
+                        name={l.name}
+                        remove={() =>
+                          save({ lists: removeFromList(lists, l, b.id) })
+                        }
+                      />
+                    </div>
+                  ))}
                   {!l.items.length && (
                     <small>Adicione livros pela página da obra.</small>
                   )}
@@ -1052,5 +1114,65 @@ function ReviewLike({ review, user, enter }) {
       </button>
       {err && <small role="alert">{err}</small>}
     </>
+  );
+}
+
+function withoutBook(entries, id) {
+  const next = { ...entries };
+  delete next[id];
+  return next;
+}
+function removeFromList(lists, target, id) {
+  return lists.map((l) =>
+    l === target ? { ...l, items: l.items.filter((b) => b.id !== id) } : l,
+  );
+}
+function RemoveBook({ book, name, disabled = false, remove }) {
+  const [confirming, ask] = useState(false);
+  const style = {
+    fontSize: 13,
+    minHeight: 36,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    color: "var(--sub)",
+  };
+  return confirming ? (
+    <div
+      role="group"
+      aria-label={"Remover " + book.title + " de " + name + "?"}
+      style={{
+        display: "grid",
+        gap: 4,
+        textAlign: "center",
+        justifyItems: "center",
+      }}
+    >
+      <small>Remover da lista?</small>
+      <button
+        disabled={disabled}
+        style={{ padding: "7px 8px", fontSize: 13 }}
+        onClick={() => {
+          ask(false);
+          remove();
+        }}
+      >
+        Remover
+      </button>
+      <button className="plain" style={style} onClick={() => ask(false)}>
+        Cancelar
+      </button>
+    </div>
+  ) : (
+    <button
+      className="plain"
+      style={style}
+      disabled={disabled}
+      aria-label={"Remover " + book.title + " de " + name}
+      onClick={() => ask(true)}
+    >
+      Remover
+    </button>
   );
 }
