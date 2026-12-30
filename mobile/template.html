@@ -68,4 +68,27 @@ body{margin:0;display:flex;flex-direction:column;align-items:center;justify-cont
 .metrics>div{flex:1;background:var(--card);border-radius:15px;padding:12px 0}
 .journal .highlights button{display:grid;gap:6px;width:23%;justify-items:center;text-align:center}
 .highlights small{max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.journal.detail{gap:14px;padding-bottom:8px}
+.detail .hero{gap:7px;margin-bottom:5px}
+.detail .hero h2{font-size:23px}
+.detail .hero small{font-size:15px}
+.detail .hero>img,.detail .hero>div:first-child{width:140px!important;height:207px!important;max-width:55%;border-radius:8px!important;box-shadow:0 5px 12px #0001}
+.detail section{border-radius:18px}
+.detail .ratingPanel{padding:16px 15px 12px;gap:7px}
+.ratingPanel small{font-size:12px}
+.scoreRow{display:grid;grid-template-columns:55% 1fr;gap:12px;align-items:center}
+.distribution{display:flex;align-items:flex-end;justify-content:space-around;height:90px;gap:4px}
+.distribution div{display:grid;justify-items:center;gap:7px;flex:1;color:var(--sub);font-size:11px}
+.distribution i{display:block;width:min(100%,24px);border-radius:3px}
+.mean{text-align:center}
+.detail .mean h2{font-size:33px}
+.mean div{display:flex;justify-content:center;gap:3px;margin-top:10px}
+.detail .bookBlurb{font-size:15px;line-height:1.5;color:var(--sub);gap:6px;white-space:pre-line}
+.detail>button{height:46px;font-size:15px}
+.detail>button:not(.primary){background:transparent}
+.detail>h3{margin-top:13px;font-size:20px}
+.detail .review{gap:10px;line-height:1.48;font-size:15px}
+.review .byline,.detail .likes{display:flex;align-items:center;gap:14px}
+.detail .likes{align-self:flex-start;gap:9px;font-size:14px;color:var(--sub);min-height:40px;margin:8px 0 -9px}
+.detail .likes[aria-pressed=true]{color:#bf694e}
 </style><div id="warn" hidden style="color:white">Armazenamento indisponível. Os dados duram só nesta sessão.</div><div id="app"></div><script>__SCRIPT__</script></html>

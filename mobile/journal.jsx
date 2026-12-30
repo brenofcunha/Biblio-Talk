@@ -297,7 +297,7 @@ export function useJournal({
   }
   const wrap = (children) => (
     <div
-      className="journal"
+      className={page === "Livro" ? "journal detail" : "journal"}
       style={{
         "--ink": c.texto,
         "--sub": c.suave,
@@ -546,13 +546,20 @@ export function useJournal({
       );
     if (page === "Livro" && selected) {
       const b = { ...selected, ...data?.book },
-        stats = data?.summary || data || {},
-        bars = Array.from({ length: 10 }, (_, i) =>
-          Number(
-            stats.histogram?.[(i + 1) / 2] ||
-              stats.histogram?.[((i + 1) / 2).toFixed(1)] ||
-              0,
-          ),
+        stats = data?.summary || data || b,
+        average = Number(stats.averageRating) || 0,
+        bins = Array.from(
+          { length: 10 },
+          (_, i) =>
+            Number(
+              stats.histogram?.[(i + 1) / 2] ??
+                stats.histogram?.[((i + 1) / 2).toFixed(1)],
+            ) || 0,
+        ),
+        count = Number(stats.ratingsCount) || bins.reduce((a, n) => a + n, 0),
+        bars = Array.from(
+          { length: 5 },
+          (_, i) => bins[2 * i] + bins[2 * i + 1],
         ),
         high = Math.max(1, ...bars),
         fav = favorite.some((x) => x.id === b.id),
@@ -565,59 +572,51 @@ export function useJournal({
             {cover(b, true)}
             <h2>{b.title}</h2>
             <small>{(b.authors || []).join(", ")}</small>
-            <small>
-              {[
-                b.publishYear,
-                b.pageCount ? b.pageCount + " páginas" : "",
-                b.publisher,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
           </div>
-          <section>
-            <div className="horizontal">
-              <div className="grow">
-                <div className="bars">
-                  {bars.map((n, i) => (
+          <section className="ratingPanel">
+            <div className="scoreRow">
+              <div
+                className="distribution"
+                role="img"
+                aria-label="Distribuição das avaliações de uma a cinco estrelas"
+              >
+                {bars.map((n, i) => (
+                  <div key={i}>
                     <i
-                      key={i}
                       style={{
-                        height: Math.max(3, (58 * n) / high),
+                        height: n ? Math.max(3, (68 * n) / high) : 3,
                         background: n ? c.verde : c.linha,
                       }}
                     />
+                    <b>{i + 1}</b>
+                  </div>
+                ))}
+              </div>
+              <div className="mean">
+                <h2>{average ? average.toFixed(1).replace(".", ",") : "—"}</h2>
+                <div aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Star
+                      key={n}
+                      size={14}
+                      color={c.verde}
+                      fill={n <= Math.round(average) ? c.verde : "none"}
+                      strokeWidth={1.6}
+                    />
                   ))}
                 </div>
-                <div className="ends">
-                  <small>½</small>
-                  <span style={{ color: "#c59130" }}>★★★★★</span>
-                </div>
-              </div>
-              <div style={{ textAlign: "center" }}>
-                <h2>
-                  {stats.ratingsCount
-                    ? Number(stats.averageRating).toFixed(1).replace(".", ",")
-                    : "—"}
-                </h2>
-                <small>{stats.ratingsCount || 0} avaliações</small>
               </div>
             </div>
+            <small>
+              {count.toLocaleString("pt-BR")}{" "}
+              {count === 1 ? "avaliação" : "avaliações"}
+            </small>
             {error && <small>{error}</small>}
             {!data && !error && !b.id.startsWith("demo-") && (
               <small>Carregando detalhes…</small>
             )}
           </section>
-          {b.description && (
-            <details className="synopsis">
-              <summary>
-                {b.description.length > 145
-                  ? b.description.slice(0, 142) + "…"
-                  : b.description}
-              </summary>
-              {b.description.length > 145 && b.description.slice(142)}
-            </details>
-          )}
+          {b.description && <Synopsis key={b.id} value={b.description} />}
           <button
             className="primary"
             disabled={pending || loading}
@@ -651,6 +650,31 @@ export function useJournal({
               Escrever resenha
             </button>
           )}
+          {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
+          {reviews.map((r, i) => (
+            <section key={r.id || i} className="review">
+              <div className="byline">
+                <strong>{r.user?.username || r.username || "Leitor"}</strong>
+                {r.rating > 0 && (
+                  <strong>{String(r.rating).replace(".", ",")} ★</strong>
+                )}
+              </div>
+              {r.containsSpoilers ? (
+                <details>
+                  <summary>Revelar spoiler</summary>
+                  {r.reviewText}
+                </details>
+              ) : (
+                <div>{r.reviewText}</div>
+              )}
+              <ReviewLike
+                key={r.id || i}
+                review={r}
+                user={user}
+                enter={() => go("Acesso")}
+              />
+            </section>
+          ))}
           <details>
             <summary>Favoritos, listas e anotações</summary>
             <div className="grow">
@@ -687,21 +711,6 @@ export function useJournal({
               {noteBox(b)}
             </div>
           </details>
-          {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
-          {reviews.map((r, i) => (
-            <section key={i}>
-              <strong>{r.user?.username || r.username || "Leitor"}</strong>
-              {r.containsSpoilers ? (
-                <details>
-                  <summary>Revelar spoiler</summary>
-                  {r.reviewText}
-                </details>
-              ) : (
-                r.reviewText
-              )}
-              <small>{r.likesCount || 0} curtidas</small>
-            </section>
-          ))}
         </>,
       );
     }
@@ -974,5 +983,74 @@ export function Rating({ rating, onChange }) {
         </div>
       ))}
     </div>
+  );
+}
+
+function Synopsis({ value }) {
+  const [expanded, set] = useState(false);
+  const long = value.length > 150;
+  return (
+    <section className="bookBlurb">
+      {long && !expanded ? value.slice(0, 150).trimEnd() + "…" : value}
+      {long && (
+        <button
+          className="plain"
+          aria-expanded={expanded}
+          onClick={() => set(!expanded)}
+        >
+          {expanded ? "Mostrar menos" : "Ler mais"}
+        </button>
+      )}
+    </section>
+  );
+}
+function ReviewLike({ review, user, enter }) {
+  const store =
+    typeof window !== "undefined" &&
+    (window.deviceStore || window.localStorage);
+  const key = "lume.like." + user?.id + "/logs/" + review.id;
+  const [liked, L] = useState(
+    () =>
+      review.isLiked ??
+      review.likedByMe ??
+      (store && store.getItem(key) === "1"),
+  );
+  const [count, C] = useState(Number(review.likesCount) || 0),
+    [busy, B] = useState(false),
+    [err, E] = useState("");
+  async function toggleLike() {
+    if (!user) return enter();
+    if (!review.id || busy) return;
+    B(true);
+    E("");
+    try {
+      await request("/logs/" + encodeURIComponent(review.id) + "/like", {
+        method: liked ? "DELETE" : "POST",
+      });
+      C((n) => Math.max(0, n + (liked ? -1 : 1)));
+      L(!liked);
+      try {
+        store.setItem(key, liked ? "0" : "1");
+      } catch {}
+    } catch (e) {
+      E(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="plain likes"
+        aria-label={liked ? "Descurtir resenha" : "Curtir resenha"}
+        aria-pressed={!!liked}
+        disabled={!review.id || busy}
+        onClick={toggleLike}
+      >
+        <Heart size={22} fill={liked ? "currentColor" : "none"} />
+        {count}
+      </button>
+      {err && <small role="alert">{err}</small>}
+    </>
   );
 }
