@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/smtp"
@@ -27,6 +29,10 @@ func (m *SMTPMailer) Ready() bool {
 }
 
 func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
+	return m.SendMultipart(ctx, to, subject, body, "")
+}
+
+func (m *SMTPMailer) SendMultipart(ctx context.Context, to, subject, textBody, htmlBody string) error {
 	if !m.Ready() {
 		return fmt.Errorf("SMTP_HOST, SMTP_PORT e SMTP_FROM devem estar configurados")
 	}
@@ -71,12 +77,7 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
-	message := "From: " + m.from + "\r\n" +
-		"To: " + to + "\r\n" +
-		"Subject: " + subject + "\r\n" +
-		"MIME-Version: 1.0\r\n" +
-		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
-		strings.ReplaceAll(body, "\n", "\r\n")
+	message := buildSMTPMessage(m.from, to, subject, textBody, htmlBody)
 	if _, err := writer.Write([]byte(message)); err != nil {
 		_ = writer.Close()
 		return err
@@ -85,4 +86,32 @@ func (m *SMTPMailer) Send(ctx context.Context, to, subject, body string) error {
 		return err
 	}
 	return client.Quit()
+}
+
+func buildSMTPMessage(from, to, subject, textBody, htmlBody string) string {
+	normText := strings.ReplaceAll(strings.ReplaceAll(textBody, "\r\n", "\n"), "\n", "\r\n")
+	if strings.TrimSpace(htmlBody) == "" {
+		return "From: " + from + "\r\n" +
+			"To: " + to + "\r\n" +
+			"Subject: " + subject + "\r\n" +
+			"MIME-Version: 1.0\r\n" +
+			"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+			normText
+	}
+	var rnd [12]byte
+	_, _ = rand.Read(rnd[:])
+	boundary := "lume-alt-" + hex.EncodeToString(rnd[:])
+	normHTML := strings.ReplaceAll(strings.ReplaceAll(htmlBody, "\r\n", "\n"), "\n", "\r\n")
+	return "From: " + from + "\r\n" +
+		"To: " + to + "\r\n" +
+		"Subject: " + subject + "\r\n" +
+		"MIME-Version: 1.0\r\n" +
+		"Content-Type: multipart/alternative; boundary=\"" + boundary + "\"\r\n\r\n" +
+		"--" + boundary + "\r\n" +
+		"Content-Type: text/plain; charset=UTF-8\r\n\r\n" +
+		normText + "\r\n\r\n" +
+		"--" + boundary + "\r\n" +
+		"Content-Type: text/html; charset=UTF-8\r\n\r\n" +
+		normHTML + "\r\n\r\n" +
+		"--" + boundary + "--\r\n"
 }

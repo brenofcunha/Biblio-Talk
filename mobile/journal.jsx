@@ -1,0 +1,1418 @@
+import { Portrait, Network, Editor } from "./social";
+import React, { useState, useEffect } from "react";
+import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
+import { request, getBookEditions, selectShelfEdition } from "./client";
+const codes = {
+  "Quero ler": "tbr",
+  Lendo: "reading",
+  Lido: "read",
+  Abandonado: "abandoned",
+};
+import {
+  toggle,
+  progress,
+  applyEditionToBook,
+  cleanAuthors,
+  formatLanguageBadge,
+  hasValidCoverUrl,
+  normalizeLanguage,
+} from "./model";
+const labels = [
+  "Quero ler",
+  "Lendo",
+  "Pausado",
+  "Lido",
+  "Abandonado",
+  "Relendo",
+];
+const day = (t) => new Date(t).toLocaleDateString("sv-SE");
+export function useJournal({
+  s,
+  save,
+  c,
+  go,
+  user,
+  page,
+  stackSet,
+  startReview,
+}) {
+  const [remote, setRemote] = useState(null),
+    [rev, bump] = useState(0),
+    [problem, report] = useState("");
+  useEffect(() => {
+    setRemote(null);
+    report("");
+    if (!user || page !== "Perfil") return;
+    let live = true;
+    request("/users/" + encodeURIComponent(user.username))
+      .then((p) => live && setRemote(p))
+      .catch((e) => live && report(e.message));
+    return () => {
+      live = false;
+    };
+  }, [user, page, rev]);
+  const [selected, pick] = useState(null),
+    [data, setData] = useState(null),
+    [editions, setEditions] = useState([]),
+    [editionsLoading, setEditionsLoading] = useState(false),
+    [editionSaving, setEditionSaving] = useState(false),
+    [editionNotice, setEditionNotice] = useState(""),
+    [error, err] = useState(""),
+    [section, tab] = useState("Estante"),
+    [filter, F] = useState("Quero ler"),
+    [name, N] = useState(""),
+    [note, write] = useState(""),
+    [num, number] = useState(""),
+    [form, change] = useState({}),
+    [start, startAt] = useState(0),
+    [elapsed, time] = useState(0),
+    [now, clock] = useState(Date.now());
+  const {
+    events = [],
+    notes = [],
+    lists = [],
+    favorite = [],
+    bio: localBio = {},
+    shelf = {},
+    pos = {},
+  } = s;
+  const bio = remote
+    ? {
+        name: remote.displayName,
+        place: remote.location,
+        description: remote.bio,
+        avatarUrl: remote.avatarUrl,
+        bannerUrl: remote.bannerUrl,
+      }
+    : localBio;
+  useEffect(() => {
+    pick(null);
+    setData(null);
+    setEditions([]);
+    setEditionNotice("");
+    tab("Estante");
+    F("Quero ler");
+    write("");
+    N("");
+    change({});
+    number("");
+  }, [user]);
+  useEffect(() => {
+    if (page !== "Sessão de leitura") {
+      startAt(0);
+      time(0);
+      number("");
+    }
+  }, [page]);
+  useEffect(() => {
+    if (!start) return;
+    let t = setInterval(() => clock(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [start]);
+  const selectedId = selected?.id;
+  useEffect(() => {
+    if (!selectedId) return;
+    if (selectedId.startsWith("demo-")) {
+      setEditions(selected?.editions || []);
+      setEditionsLoading(false);
+      return;
+    }
+    const ac = new AbortController();
+    setEditionsLoading(true);
+    request("/books/" + encodeURIComponent(selectedId), { signal: ac.signal })
+      .then((d) => {
+        if (!ac.signal.aborted) {
+          setData(d);
+          if (Array.isArray(d?.editions) && d.editions.length) {
+            setEditions(d.editions);
+          }
+        }
+      })
+      .catch((e) => {
+        if (!ac.signal.aborted) err(e.message);
+      });
+    getBookEditions(selectedId, ac.signal)
+      .then((list) => {
+        if (!ac.signal.aborted && Array.isArray(list)) {
+          setEditions(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!ac.signal.aborted) setEditionsLoading(false);
+      });
+    return () => ac.abort();
+  }, [selectedId]);
+  function open(b) {
+    if (!b?.id) return;
+    pick(b);
+    setData(null);
+    setEditions(Array.isArray(b.editions) ? b.editions : []);
+    setEditionNotice("");
+    err("");
+    write("");
+    N("");
+    go("Livro");
+  }
+  const [account, cache] = useState({}),
+    [loading, load] = useState(false),
+    [warning, warn] = useState(""),
+    [pending, wait] = useState(false);
+  const owner = React.useRef(user);
+  const latest = React.useRef(null);
+  latest.current = { shelf, save };
+  useEffect(() => {
+    owner.current = user;
+    cache({});
+    warn("");
+    load(false);
+    wait(false);
+    if (!user) return;
+    const ac = new AbortController(),
+      opts = { signal: ac.signal };
+    load(true);
+    const rows = Object.entries(codes).map(async ([label, code]) => {
+      const entries = await request(
+        "/users/" + encodeURIComponent(user.username) + "/shelf?status=" + code,
+        opts,
+      );
+      return (entries || []).map((e) => ({
+        status: label,
+        editionId: e.editionId || e.edition?.id || null,
+        edition: e.edition || null,
+        book: e.book?.title
+          ? {
+              ...e.book,
+              id: e.bookId || e.book.id,
+              selectedEditionId: e.editionId || e.edition?.id || null,
+            }
+          : { id: e.bookId, title: "Carregando…", authors: [] },
+      }));
+    });
+    Promise.allSettled(rows).then(async (groups) => {
+      if (ac.signal.aborted) return;
+      if (groups.some((g) => g.status === "rejected"))
+        warn("Não foi possível atualizar toda a estante da conta.");
+      const entries = groups
+        .flatMap((g) => g.value || [])
+        .filter((e) => e.book.id);
+      cache(Object.fromEntries(entries.map((e) => [e.book.id, e])));
+      load(false);
+      const missing = entries.filter((e) => e.book.title === "Carregando…");
+      for (let i = 0; i < missing.length && !ac.signal.aborted; i += 4)
+        await Promise.all(
+          missing.slice(i, i + 4).map(async (e) => {
+            const id = e.book.id;
+            let book;
+            try {
+              const d = await request("/books/" + encodeURIComponent(id), opts);
+              book = applyEditionToBook({ ...(d.book || d), id }, e.edition);
+            } catch {
+              book = { ...e.book, title: "Livro indisponível" };
+            }
+            if (!ac.signal.aborted)
+              cache((old) =>
+                old[id] ? { ...old, [id]: { ...old[id], book } } : old,
+              );
+          }),
+        );
+    });
+    return () => ac.abort();
+  }, [user]);
+  async function update(b, v) {
+    if (pending || loading || status(b) === v) return;
+    warn("");
+    if (user && codes[v] && !b.id.startsWith("demo-")) {
+      wait(true);
+      try {
+        await request("/shelf/", {
+          method: "PUT",
+          body: JSON.stringify({
+            bookId: b.id,
+            status: codes[v],
+            ...(b.selectedEditionId ? { editionId: b.selectedEditionId } : {}),
+          }),
+        });
+      } catch (e) {
+        if (owner.current === user) warn(e.message);
+        return;
+      } finally {
+        if (owner.current === user) wait(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) => ({
+        ...old,
+        [b.id]: {
+          ...old[b.id],
+          book: b,
+          status: v,
+          editionId: b.selectedEditionId || old[b.id]?.editionId || null,
+        },
+      }));
+    }
+    move(b, v);
+  }
+  async function chooseEdition(b, ed) {
+    if (!b?.id || !ed?.id || editionSaving) return;
+    setEditionNotice("");
+    const updatedBook = applyEditionToBook(b, ed);
+    if (user && !b.id.startsWith("demo-") && account[b.id]) {
+      setEditionSaving(true);
+      try {
+        await selectShelfEdition(b.id, ed.id);
+      } catch (e) {
+        if (owner.current === user) {
+          setEditionNotice(e.message || "Não foi possível trocar a edição.");
+        }
+        return;
+      } finally {
+        if (owner.current === user) setEditionSaving(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) =>
+        old[b.id]
+          ? {
+              ...old,
+              [b.id]: {
+                ...old[b.id],
+                editionId: ed.id,
+                edition: ed,
+                book: updatedBook,
+              },
+            }
+          : old,
+      );
+    }
+    pick(updatedBook);
+    const patch = {};
+    if (shelf[b.id]) {
+      patch.shelf = {
+        ...shelf,
+        [b.id]: { ...shelf[b.id], book: updatedBook },
+      };
+    }
+    if (s.now?.id === b.id) patch.now = updatedBook;
+    if (s.read.some((x) => x.id === b.id)) {
+      patch.read = s.read.map((x) => (x.id === b.id ? updatedBook : x));
+    }
+    if (favorite.some((x) => x.id === b.id)) {
+      patch.favorite = favorite.map((x) => (x.id === b.id ? updatedBook : x));
+    }
+    if (Object.keys(patch).length > 0) save(patch);
+    setEditionNotice("Edição selecionada.");
+  }
+  async function removeWanted(b) {
+    if (pending || loading || status(b) !== "Quero ler") return;
+    warn("");
+    if (user && !b.id.startsWith("demo-")) {
+      if (account[b.id] && account[b.id].status !== "Quero ler") {
+        warn("O status da conta mudou. Confira a estante antes de remover.");
+        return;
+      }
+      wait(true);
+      try {
+        if (!account[b.id]) {
+          const items = await request(
+            "/users/" + encodeURIComponent(user.username) + "/shelf?status=tbr",
+          );
+          if (owner.current !== user) return;
+          if ((items || []).some((x) => (x.bookId || x.book?.id) === b.id))
+            await request("/shelf/" + encodeURIComponent(b.id), {
+              method: "DELETE",
+            });
+        } else
+          await request("/shelf/" + encodeURIComponent(b.id), {
+            method: "DELETE",
+          });
+      } catch (e) {
+        if (owner.current === user)
+          warn("Não foi possível remover o livro. " + e.message);
+        return;
+      } finally {
+        if (owner.current === user) wait(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) => withoutBook(old, b.id));
+    }
+    const current = latest.current;
+    if (current.shelf[b.id]?.status === "Quero ler")
+      current.save({ shelf: withoutBook(current.shelf, b.id) });
+  }
+  function resetShelf() {
+    tab("Estante");
+    F("Quero ler");
+  }
+  const all = [
+    ...new Map(
+      [
+        ...Object.values(account).map((v) => v.book),
+        ...Object.values(shelf).map((v) => v.book),
+        ...s.read,
+        ...(s.now ? [s.now] : []),
+      ].map((b) => [b.id, b]),
+    ).values(),
+  ];
+  const status = (b) =>
+    s.now?.id === b.id
+      ? s.read.some((v) => v.id === b.id)
+        ? "Relendo"
+        : "Lendo"
+      : shelf[b.id]?.status ||
+        (s.read.some((v) => v.id === b.id)
+          ? "Lido"
+          : account[b.id]?.status || "");
+  const eligible = all.filter((b) =>
+    ["Lido", "Relendo", "Abandonado"].includes(status(b)),
+  );
+  const log = (book, what, extra = {}) => [
+    { book, what, time: Date.now(), ...extra },
+    ...events,
+  ];
+  function move(b, v) {
+    if (v === status(b)) return;
+    if (filter !== "Todos") F(v);
+    const active = v === "Lendo" || v === "Relendo",
+      same = b.id === s.now?.id;
+    const sh = { ...shelf, [b.id]: { book: b, status: v } },
+      positions = { ...pos };
+    if (s.now && active && !same) {
+      sh[s.now.id] = { book: s.now, status: "Pausado" };
+      positions[s.now.id] = s.position;
+    }
+    if (same) positions[b.id] = s.position;
+    if (v === "Lido" || v === "Relendo") positions[b.id] = 0;
+    const read = s.read.filter((x) => x.id !== b.id);
+    if (v === "Lido" || v === "Relendo") read.unshift(b);
+    save({
+      shelf: sh,
+      pos: positions,
+      read,
+      events: log(b, v),
+      ...(active
+        ? { now: b, position: positions[b.id] || 0 }
+        : same
+          ? { now: null, position: 0 }
+          : {}),
+    });
+  }
+  const seconds = Math.floor(
+    (elapsed + (start ? Math.max(0, now - start) : 0)) / 1000,
+  );
+  function finish(n) {
+    const b = s.now;
+    try {
+      const update = progress(s, n),
+        delta = n - s.position,
+        done = !update.now && n === b.pageCount;
+      if (
+        save({
+          ...update,
+          events: log(
+            b,
+            (done ? "Concluído · " : "") +
+              "Página " +
+              n +
+              " · +" +
+              delta +
+              " pág.",
+            { delta, done, seconds },
+          ),
+          pos: { ...pos, [b.id]: done ? 0 : n },
+          shelf: {
+            ...shelf,
+            [b.id]: { book: b, status: done ? "Lido" : status(b) },
+          },
+        })
+      )
+        stackSet(["Início"]);
+    } catch {
+      alert("Informe uma página depois da atual e dentro do total do livro.");
+    }
+  }
+  const days = new Set(events.filter((e) => e.delta).map((e) => day(e.time)));
+  const today = events
+    .filter((e) => day(e.time) === day(Date.now()))
+    .reduce((n, e) => n + (e.delta || 0), 0);
+  const d = new Date();
+  let streak = 0;
+  if (!days.has(day(d))) d.setDate(d.getDate() - 1);
+  while (days.has(day(d))) {
+    streak++;
+    d.setDate(d.getDate() - 1);
+  }
+  const wrap = (children) => (
+    <div
+      className={page === "Livro" ? "journal detail" : "journal"}
+      style={{
+        "--ink": c.texto,
+        "--sub": c.suave,
+        "--card": c.card,
+        "--line": c.linha,
+        "--green": c.verde,
+        "--on": c.sobre,
+      }}
+    >
+      {children}
+    </div>
+  );
+  const meter = (n, max) =>
+    max > 0 ? (
+      <div className="meter">
+        <div style={{ width: Math.min(100, (n / max) * 100) + "%" }} />
+      </div>
+    ) : null;
+  const chips = (values, current, act) => (
+    <div className="chips">
+      {values.map((v) => (
+        <button key={v} aria-pressed={v === current} onClick={() => act(v)}>
+          {v}
+        </button>
+      ))}
+    </div>
+  );
+  const habit = () =>
+    !s.hideHabit && (
+      <section className="horizontal">
+        <Flame size={32} color="#d79e36" fill="#E8C36A" />
+        <div className="grow">
+          <h3>
+            {streak
+              ? streak + (streak === 1 ? " dia de leitura" : " dias seguidos")
+              : "Seu ritmo de leitura"}
+          </h3>
+          <small>
+            {today}
+            {s.pages ? " de " + s.pages : ""} páginas hoje
+          </small>
+          {meter(today, s.pages)}
+        </div>
+      </section>
+    );
+  const event = (e, i) => (
+    <button className="item" key={i} onClick={() => open(e.book)}>
+      <small>
+        {new Date(e.time).toLocaleDateString("pt-BR")} · {e.what}
+      </small>
+      <h3>{e.book.title}</h3>
+      {e.seconds > 0 && <small>{e.seconds} s de leitura</small>}
+      {e.body}
+    </button>
+  );
+  function card(n) {
+    return (
+      <section key={n.time}>
+        <h3>{n.book.title}</h3>
+        <small>
+          {new Date(n.time).toLocaleDateString("pt-BR")}
+          {n.page ? " · Página " + n.page : ""}
+        </small>
+        {n.body}
+        <button
+          onClick={() =>
+            confirm("Excluir esta nota?") &&
+            save({ notes: notes.filter((x) => x.time !== n.time) })
+          }
+        >
+          Excluir nota
+        </button>
+      </section>
+    );
+  }
+  const noteBox = (b) => (
+    <>
+      <h3>Anotações privadas</h3>
+      <textarea
+        value={note}
+        onChange={(e) => write(e.target.value)}
+        placeholder="Escreva uma nota"
+      />
+      <button
+        className="primary"
+        disabled={!note.trim()}
+        onClick={() => {
+          save({
+            notes: [
+              {
+                book: b,
+                time: Date.now(),
+                page: s.now?.id === b.id ? s.position : pos[b.id],
+                body: note.trim(),
+              },
+              ...notes,
+            ],
+            events: log(b, "Anotação privada"),
+          });
+          write("");
+        }}
+      >
+        Salvar anotação
+      </button>
+      {notes.filter((n) => n.book.id === b.id).map(card)}
+    </>
+  );
+  const create = (b) => (
+    <>
+      <input
+        value={name}
+        placeholder="Nome da nova lista"
+        onChange={(e) => N(e.target.value)}
+      />
+      <button
+        disabled={!name.trim()}
+        onClick={() => {
+          if (
+            name.trim() === "Quero ler" ||
+            lists.some((l) => l.name === name.trim())
+          )
+            return alert("Já existe uma lista com esse nome.");
+          save({
+            lists: [{ name: name.trim(), items: b ? [b] : [] }, ...lists],
+          });
+          N("");
+        }}
+      >
+        {b ? "Criar lista com este livro" : "Criar lista"}
+      </button>
+    </>
+  );
+  function screens({ book, cover, text, title, btn }) {
+    if (page === "Início")
+      return wrap(
+        <>
+          {habit()}
+          {s.now ? (
+            <section>
+              <button className="horizontal plain" onClick={() => open(s.now)}>
+                {cover(s.now, true)}
+                <div className="grow">
+                  <small>Lendo agora</small>
+                  <h3>{s.now.title}</h3>
+                  {meter(s.position, s.now.pageCount)}
+                  <small>
+                    Página {s.position}
+                    {s.now.pageCount
+                      ? " de " +
+                        s.now.pageCount +
+                        " · " +
+                        Math.floor((100 * s.position) / s.now.pageCount) +
+                        "%"
+                      : ""}
+                  </small>
+                </div>
+              </button>
+              <button
+                className="primary"
+                onClick={() =>
+                  finish(Math.min(s.position + 10, s.now.pageCount || Infinity))
+                }
+              >
+                Li mais{" "}
+                {Math.min(
+                  10,
+                  s.now.pageCount ? s.now.pageCount - s.position : 10,
+                )}{" "}
+                páginas
+              </button>
+              <button onClick={() => go("Sessão de leitura")}>
+                Registrar leitura
+              </button>
+            </section>
+          ) : (
+            <section>
+              <h3>O que você está lendo?</h3>
+              <small>
+                Escolha um livro e marque “Lendo” para acompanhar seu progresso.
+              </small>
+              <button className="primary" onClick={() => go("Busca")}>
+                Buscar livros
+              </button>
+            </section>
+          )}
+        </>,
+      );
+    if (page === "Sessão de leitura" && s.now)
+      return wrap(
+        <>
+          {book(s.now)}
+          <section style={{ textAlign: "center" }}>
+            <small>Página atual · {s.position}</small>
+            <input
+              inputMode="numeric"
+              aria-label="Página alcançada"
+              className="number"
+              value={num}
+              placeholder={String(s.position)}
+              onChange={(e) => number(e.target.value.replace(/[^0-9]/g, ""))}
+            />
+            <div className="chips centered">
+              {[-1, 1, 10].map((n) => (
+                <button
+                  key={n}
+                  onClick={() =>
+                    number(
+                      String(
+                        Math.max(
+                          s.position,
+                          Math.min(
+                            s.now.pageCount || Infinity,
+                            Number(num || s.position) + n,
+                          ),
+                        ),
+                      ),
+                    )
+                  }
+                >
+                  {n > 0 ? "+" + n : "−1"}
+                </button>
+              ))}
+            </div>
+            <h3>
+              {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+            </h3>
+            <button
+              onClick={() => {
+                if (start) {
+                  time(elapsed + Date.now() - start);
+                  startAt(0);
+                } else {
+                  clock(Date.now());
+                  startAt(Date.now());
+                }
+              }}
+            >
+              {start ? "Pausar" : "Iniciar"} cronômetro
+            </button>
+          </section>
+          <button className="primary" onClick={() => finish(Number(num))}>
+            Salvar sessão
+          </button>
+          {noteBox(s.now)}
+        </>,
+      );
+    if (page === "Livro" && selected) {
+      const mergedBase = { ...data?.book, ...selected };
+      const availableEditions = editions.length
+        ? editions
+        : Array.isArray(data?.editions) && data.editions.length
+          ? data.editions
+          : Array.isArray(selected.editions)
+            ? selected.editions
+            : [];
+      const activeEditionId =
+        selected.selectedEditionId ||
+        account[selected.id]?.editionId ||
+        shelf[selected.id]?.book?.selectedEditionId ||
+        availableEditions.find((e) => e.isDefault)?.id ||
+        null;
+      const activeEdition =
+        availableEditions.find((e) => e.id === activeEditionId) ||
+        account[selected.id]?.edition ||
+        null;
+      const b = applyEditionToBook(
+        { ...data?.book, ...mergedBase, id: selected.id },
+        activeEdition,
+      );
+      const heroAuthors =
+        cleanAuthors(b.authors).join(", ") || "Autor não informado";
+      const heroLangBadge = formatLanguageBadge(b.language);
+      const heroMeta = [
+        b.publisher,
+        b.publishYear ? String(b.publishYear) : "",
+        b.isbn13 || b.isbn ? "ISBN " + (b.isbn13 || b.isbn) : "",
+      ].filter(Boolean);
+      const stats = data?.summary || data || b,
+        average = Number(stats.averageRating) || 0,
+        bins = Array.from(
+          { length: 10 },
+          (_, i) =>
+            Number(
+              stats.histogram?.[(i + 1) / 2] ??
+                stats.histogram?.[((i + 1) / 2).toFixed(1)],
+            ) || 0,
+        ),
+        count = Number(stats.ratingsCount) || bins.reduce((a, n) => a + n, 0),
+        bars = Array.from(
+          { length: 5 },
+          (_, i) => bins[2 * i] + bins[2 * i + 1],
+        ),
+        high = Math.max(1, ...bars),
+        fav = favorite.some((x) => x.id === b.id),
+        reviews = (data?.reviews || [])
+          .filter((r) => r.reviewText)
+          .sort((a, b) => b.likesCount - a.likesCount);
+      return wrap(
+        <>
+          <div className="hero">
+            {cover(b, true)}
+            <h2>{b.title}</h2>
+            <small>{heroAuthors}</small>
+            {(heroMeta.length > 0 || heroLangBadge) && (
+              <div className="heroMeta">
+                {heroMeta.length > 0 && <span>{heroMeta.join(" · ")}</span>}
+                {heroLangBadge && (
+                  <span
+                    className="langBadge"
+                    title={"Edição exibida em " + heroLangBadge}
+                  >
+                    {heroLangBadge}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          <section className="ratingPanel">
+            <div className="scoreRow">
+              <div
+                className="distribution"
+                role="img"
+                aria-label="Distribuição das avaliações de uma a cinco estrelas"
+              >
+                {bars.map((n, i) => (
+                  <div key={i}>
+                    <i
+                      style={{
+                        height: n ? Math.max(3, (68 * n) / high) : 3,
+                        background: n ? c.verde : c.linha,
+                      }}
+                    />
+                    <b>{i + 1}</b>
+                  </div>
+                ))}
+              </div>
+              <div className="mean">
+                <h2>{average ? average.toFixed(1).replace(".", ",") : "—"}</h2>
+                <div aria-hidden="true">
+                  {[1, 2, 3, 4, 5].map((n) => (
+                    <Star
+                      key={n}
+                      size={14}
+                      color={c.verde}
+                      fill={n <= Math.round(average) ? c.verde : "none"}
+                      strokeWidth={1.6}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+            <small>
+              {count.toLocaleString("pt-BR")}{" "}
+              {count === 1 ? "avaliação" : "avaliações"}
+            </small>
+            {error && <small>{error}</small>}
+            {!data && !error && !b.id.startsWith("demo-") && (
+              <small>Carregando detalhes…</small>
+            )}
+          </section>
+          {b.description && <Synopsis key={b.id} value={b.description} />}
+          <button
+            className="primary"
+            disabled={pending || loading}
+            onClick={() => {
+              if (status(b)) {
+                tab("Estante");
+                F(status(b));
+                stackSet((a) =>
+                  a[a.length - 2] === "Biblioteca"
+                    ? a.slice(0, -1)
+                    : [...a, "Biblioteca"],
+                );
+              } else update(b, "Quero ler");
+            }}
+          >
+            {pending || loading
+              ? "Aguarde…"
+              : status(b)
+                ? "✓ " + status(b) + " · Ver na estante"
+                : "+ Adicionar a Quero ler"}
+          </button>
+          {warning && <small role="alert">{warning}</small>}
+          <button onClick={() => startReview(b)}>Escrever resenha</button>
+          {(availableEditions.length > 1 || editionsLoading) && (
+            <details className="editionsSection">
+              <summary>
+                <span>
+                  Outras edições
+                  {availableEditions.length > 1
+                    ? " (" + availableEditions.length + ")"
+                    : ""}
+                </span>
+              </summary>
+              {editionsLoading && !availableEditions.length && (
+                <small>Buscando edições…</small>
+              )}
+              {editionNotice && <small>{editionNotice}</small>}
+              <div className="editionsList">
+                {availableEditions.map((ed) => {
+                  const isCurrent =
+                    activeEditionId === ed.id ||
+                    (!activeEditionId && ed.isDefault);
+                  const normLang = normalizeLanguage(ed.language);
+                  const langLabel = normLang ? normLang.toUpperCase() : "";
+                  const foreignBadge = formatLanguageBadge(ed.language);
+                  const isbnText = ed.isbn13 || ed.isbn || "";
+                  const details = [
+                    ed.publisher || "Editora não informada",
+                    ed.publishYear ? String(ed.publishYear) : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return (
+                    <button
+                      key={ed.id}
+                      type="button"
+                      className="editionCard"
+                      aria-pressed={isCurrent}
+                      disabled={editionSaving}
+                      onClick={() => chooseEdition(b, ed)}
+                    >
+                      {hasValidCoverUrl(ed.coverUrl) ? (
+                        <img
+                          className="editionThumb"
+                          src={ed.coverUrl}
+                          alt=""
+                          loading="lazy"
+                        />
+                      ) : (
+                        <div className="editionThumbFallback">
+                          {(ed.title || b.title).slice(0, 18)}
+                        </div>
+                      )}
+                      <div className="editionMeta">
+                        <strong>{ed.title || b.title}</strong>
+                        <small>{details}</small>
+                        <div className="editionBadges">
+                          {foreignBadge ? (
+                            <span className="langBadge">{foreignBadge}</span>
+                          ) : (
+                            langLabel && (
+                              <span className="editionPill">{langLabel}</span>
+                            )
+                          )}
+                          {isbnText && (
+                            <span className="editionPill">ISBN {isbnText}</span>
+                          )}
+                          {isCurrent && (
+                            <span className="editionPill active">
+                              Selecionada
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </details>
+          )}
+          {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
+          {reviews.map((r, i) => (
+            <section key={r.id || i} className="review">
+              <div className="byline">
+                <strong>{r.user?.username || r.username || "Leitor"}</strong>
+                {r.rating > 0 && (
+                  <strong>{String(r.rating).replace(".", ",")} ★</strong>
+                )}
+              </div>
+              {r.containsSpoilers ? (
+                <details>
+                  <summary>Revelar spoiler</summary>
+                  {r.reviewText}
+                </details>
+              ) : (
+                <div>{r.reviewText}</div>
+              )}
+              <ReviewLike
+                key={r.id || i}
+                review={r}
+                user={user}
+                enter={() => go("Acesso")}
+              />
+            </section>
+          ))}
+          <details>
+            <summary>Favoritos, listas e anotações</summary>
+            <div className="grow">
+              <button
+                onClick={() => {
+                  if (!fav && favorite.length >= 4)
+                    return alert("Escolha até quatro favoritos.");
+                  save({ favorite: toggle(favorite, b) });
+                }}
+              >
+                {fav ? "★ Remover dos favoritos" : "☆ Adicionar aos favoritos"}
+              </button>
+              <details>
+                <summary>Adicionar a uma lista</summary>
+                <section>
+                  {lists.map((l) => (
+                    <button
+                      key={l.name}
+                      onClick={() =>
+                        save({
+                          lists: lists.map((x) =>
+                            x === l ? { ...x, items: toggle(x.items, b) } : x,
+                          ),
+                        })
+                      }
+                    >
+                      {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
+                      {l.name}
+                    </button>
+                  ))}
+                  {create(b)}
+                </section>
+              </details>
+              {noteBox(b)}
+            </div>
+          </details>
+        </>,
+      );
+    }
+    if (page === "Biblioteca") {
+      const filtered = all.filter(
+        (b) => filter === "Todos" || status(b) === filter,
+      );
+      return wrap(
+        <>
+          <nav className="shelfTabs" aria-label="Biblioteca">
+            {["Estante", "Listas", "Anotações", "Diário"].map((v) => (
+              <button
+                key={v}
+                aria-pressed={section === v}
+                onClick={() => (v === "Estante" ? resetShelf() : tab(v))}
+              >
+                {v === "Estante" ? "Quero ler" : v}
+              </button>
+            ))}
+          </nav>
+          {section === "Estante" && (
+            <>
+              <label className="filter">
+                Estante
+                <select
+                  aria-label="Filtrar a estante"
+                  value={filter}
+                  onChange={(e) => F(e.target.value)}
+                >
+                  {[...labels, "Todos"].map((v) => (
+                    <option key={v}>{v}</option>
+                  ))}
+                </select>
+              </label>
+              {warning && <small role="alert">{warning}</small>}
+              {loading && <small>Atualizando estante…</small>}
+              <div className="booksGrid">
+                {filtered.map((b) => (
+                  <article key={b.id}>
+                    <button className="plain tile" onClick={() => open(b)}>
+                      <span>{cover(b, true)}</span>
+                      <strong>{b.title}</strong>
+                    </button>
+                    <select
+                      aria-label={"Status de " + b.title}
+                      value={status(b)}
+                      disabled={pending || loading || b.title === "Carregando…"}
+                      onChange={(e) => update(b, e.target.value)}
+                    >
+                      {labels.map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                    {status(b) === "Quero ler" && (
+                      <RemoveBook
+                        book={b}
+                        name="Quero ler"
+                        disabled={
+                          pending || loading || b.title === "Carregando…"
+                        }
+                        remove={() => removeWanted(b)}
+                      />
+                    )}
+                    {s.now?.id === b.id && (
+                      <button
+                        className="plain session"
+                        onClick={() => go("Sessão de leitura")}
+                      >
+                        Registrar leitura
+                      </button>
+                    )}
+                  </article>
+                ))}
+              </div>
+              {!loading && !filtered.length && (
+                <small>
+                  {filter === "Quero ler"
+                    ? "Adicione livros à sua lista pela busca."
+                    : "Nenhum livro com esse status."}
+                </small>
+              )}
+              <button onClick={() => go("Busca")}>Buscar livros</button>
+            </>
+          )}
+          {section === "Listas" && (
+            <>
+              {lists.map((l) => (
+                <section key={l.name}>
+                  <h3>
+                    {l.name} · {l.items.length}
+                  </h3>
+                  {l.items.map((b) => (
+                    <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                      {book(b)}
+                      <RemoveBook
+                        book={b}
+                        name={l.name}
+                        remove={() =>
+                          save({ lists: removeFromList(lists, l, b.id) })
+                        }
+                      />
+                    </div>
+                  ))}
+                  {!l.items.length && (
+                    <small>Adicione livros pela página da obra.</small>
+                  )}
+                </section>
+              ))}
+              {create(null)}
+            </>
+          )}
+          {section === "Diário" &&
+            (events.length ? (
+              events.map(event)
+            ) : (
+              <small>Suas sessões e resenhas aparecerão aqui.</small>
+            ))}
+          {section === "Anotações" && (
+            <>
+              <small>
+                Notas privadas no diário. Abra um livro para escrever.
+              </small>
+              {notes.map(card)}
+              <button onClick={() => go("Busca")}>Escolher livro</button>
+            </>
+          )}
+        </>,
+      );
+    }
+    if (page === "Editar perfil")
+      return wrap(
+        <>
+          <Editor
+            {...{ form, change, user }}
+            commit={(next, savedRemote, opts) => {
+              if (savedRemote) {
+                setRemote((old) => ({ ...(old || {}), ...savedRemote }));
+                bump((x) => x + 1);
+              }
+              const ok = save({ bio: next });
+              if (ok && opts?.navigateBack !== false) {
+                stackSet((v) => v.slice(0, -1));
+              }
+            }}
+          />
+        </>,
+      );
+    if (page === "Perfil") {
+      const display =
+        bio.name || user?.displayName || user?.username || "Visitante";
+      return wrap(
+        <>
+          <section
+            className={"profile reader " + (bio.bannerUrl ? "" : "compact")}
+          >
+            <Portrait data={bio} name={display} />
+            <div className="identity">
+              <h2>{display}</h2>
+              {user && <small>@{user.username}</small>}
+              <small>
+                {[s.profile, bio.place].filter(Boolean).join(" · ") ||
+                  "Meu diário de leitura"}
+              </small>
+              {bio.description}
+            </div>
+            {user && (
+              <Network
+                p={remote}
+                user={user}
+                reload={() => bump((x) => x + 1)}
+              />
+            )}
+            {problem && (
+              <button onClick={() => bump((x) => x + 1)}>
+                Tentar carregar perfil novamente
+              </button>
+            )}
+            <button
+              disabled={!!user && !remote}
+              onClick={() => {
+                change({ ...bio, name: display });
+                go("Editar perfil");
+              }}
+            >
+              Editar perfil
+            </button>
+          </section>
+          <h3>Estante em destaque</h3>
+          {favorite.length ? (
+            <div className="chips highlights">
+              {favorite.map((b) => (
+                <button
+                  className="plain"
+                  key={b.id}
+                  aria-label={b.title}
+                  onClick={() => open(b)}
+                >
+                  {cover(b)}
+                  <small>{b.title}</small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <small>
+              Adicione até quatro favoritos na página de cada livro.
+            </small>
+          )}
+          <section>
+            <h3>Metas de leitura</h3>
+            <div className="ends">
+              <small>Meta anual de livros</small>
+              <strong>{s.year || "—"}</strong>
+            </div>
+            <div className="ends">
+              <small>Páginas por dia</small>
+              <strong>{s.pages || "—"}</strong>
+            </div>
+            <div className="ends">
+              <small>Concluídos neste ano</small>
+              <strong>
+                {
+                  events.filter(
+                    (e) =>
+                      (e.done || e.what === "Lido") &&
+                      new Date(e.time).getFullYear() ===
+                        new Date().getFullYear(),
+                  ).length
+                }
+              </strong>
+            </div>
+          </section>
+          <section className="ends metrics">
+            {[
+              [all.length, "Livros"],
+              [events.reduce((n, e) => n + (e.delta || 0), 0), "Páginas"],
+              [notes.length, "Notas"],
+            ].map(([n, label]) => (
+              <div key={label} style={{ textAlign: "center" }}>
+                <h2>{n}</h2>
+                <small>{label}</small>
+              </div>
+            ))}
+          </section>
+          <h3>Atividade recente</h3>
+          {events.length ? (
+            events.slice(0, 3).map(event)
+          ) : (
+            <small>Registre uma leitura para começar.</small>
+          )}
+        </>,
+      );
+    }
+  }
+  return {
+    open,
+    screens,
+    eligible,
+    log,
+    resetShelf,
+    status,
+    loading,
+    pending,
+    warning,
+    markRead: (b) => update(b, "Lido"),
+    showShelf: () => {
+      tab("Estante");
+      F("Todos");
+    },
+  };
+}
+export function Rating({ rating, onChange }) {
+  return (
+    <div style={{ display: "flex" }}>
+      {[1, 2, 3, 4, 5].map((n) => (
+        <div
+          key={n}
+          style={{
+            flex: 1,
+            textAlign: "center",
+            position: "relative",
+            height: 48,
+          }}
+        >
+          <Star style={{ maxWidth: "100%" }} size={44} color="#978968" />
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              clipPath:
+                "inset(0 " +
+                (rating >= n ? 0 : rating === n - 0.5 ? 50 : 100) +
+                "% 0 0)",
+            }}
+          >
+            <Star
+              style={{ maxWidth: "100%" }}
+              size={44}
+              fill="#E8C36A"
+              color="#E8C36A"
+            />
+          </div>
+          {[n - 0.5, n].map((v, i) => (
+            <button
+              key={v}
+              aria-label={v + " estrelas"}
+              onClick={() => onChange(v)}
+              style={{
+                position: "absolute",
+                inset: 0,
+                left: i ? "50%" : 0,
+                width: "50%",
+                border: 0,
+                background: "transparent",
+                cursor: "pointer",
+              }}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Synopsis({ value }) {
+  const [expanded, set] = useState(false);
+  const long = value.length > 150;
+  return (
+    <section className="bookBlurb">
+      {long && !expanded ? value.slice(0, 150).trimEnd() + "…" : value}
+      {long && (
+        <button
+          className="plain"
+          aria-expanded={expanded}
+          onClick={() => set(!expanded)}
+        >
+          {expanded ? "Mostrar menos" : "Ler mais"}
+        </button>
+      )}
+    </section>
+  );
+}
+function ReviewLike({ review, user, enter }) {
+  const store =
+    typeof window !== "undefined" &&
+    (window.deviceStore || window.localStorage);
+  const key = "lume.like." + user?.id + "/logs/" + review.id;
+  const [liked, L] = useState(
+    () =>
+      review.isLiked ??
+      review.likedByMe ??
+      (store && store.getItem(key) === "1"),
+  );
+  const [count, C] = useState(Number(review.likesCount) || 0),
+    [busy, B] = useState(false),
+    [err, E] = useState("");
+  async function toggleLike() {
+    if (!user) return enter();
+    if (!review.id || busy) return;
+    B(true);
+    E("");
+    try {
+      await request("/logs/" + encodeURIComponent(review.id) + "/like", {
+        method: liked ? "DELETE" : "POST",
+      });
+      C((n) => Math.max(0, n + (liked ? -1 : 1)));
+      L(!liked);
+      try {
+        store.setItem(key, liked ? "0" : "1");
+      } catch {}
+    } catch (e) {
+      E(e.message);
+    } finally {
+      B(false);
+    }
+  }
+  return (
+    <>
+      <button
+        className="plain likes"
+        aria-label={liked ? "Descurtir resenha" : "Curtir resenha"}
+        aria-pressed={!!liked}
+        disabled={!review.id || busy}
+        onClick={toggleLike}
+      >
+        <Heart size={22} fill={liked ? "currentColor" : "none"} />
+        {count}
+      </button>
+      {err && <small role="alert">{err}</small>}
+    </>
+  );
+}
+
+function withoutBook(entries, id) {
+  const next = { ...entries };
+  delete next[id];
+  return next;
+}
+function removeFromList(lists, target, id) {
+  return lists.map((l) =>
+    l === target ? { ...l, items: l.items.filter((b) => b.id !== id) } : l,
+  );
+}
+function RemoveBook({ book, name, disabled = false, remove }) {
+  const [confirming, ask] = useState(false);
+  const style = {
+    fontSize: 13,
+    minHeight: 36,
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 4,
+    color: "var(--sub)",
+  };
+  return confirming ? (
+    <div
+      role="group"
+      aria-label={"Remover " + book.title + " de " + name + "?"}
+      style={{
+        display: "grid",
+        gap: 4,
+        textAlign: "center",
+        justifyItems: "center",
+      }}
+    >
+      <small>Remover da lista?</small>
+      <button
+        disabled={disabled}
+        style={{ padding: "7px 8px", fontSize: 13 }}
+        onClick={() => {
+          ask(false);
+          remove();
+        }}
+      >
+        Remover
+      </button>
+      <button className="plain" style={style} onClick={() => ask(false)}>
+        Cancelar
+      </button>
+    </div>
+  ) : (
+    <button
+      className="plain"
+      style={style}
+      disabled={disabled}
+      aria-label={"Remover " + book.title + " de " + name}
+      onClick={() => ask(true)}
+    >
+      Remover
+    </button>
+  );
+}

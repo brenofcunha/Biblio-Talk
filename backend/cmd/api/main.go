@@ -57,7 +57,7 @@ func main() {
 	usersSvc := services.NewUserService(userRepo, statsRepo).WithStorage(storageSvc)
 	booksSvc := services.NewBookService(bookRepo, cfg.OpenLibraryURL, cfg.GoogleBooksURL, cfg.GoogleBooksAPIKey).WithStorage(storageSvc)
 	logsSvc := services.NewLogService(db, logRepo, shelfRepo, userRepo, statsPool)
-	shelfSvc := services.NewShelfService(shelfRepo)
+	shelfSvc := services.NewShelfService(shelfRepo).WithBooks(booksSvc)
 	listSvc := services.NewListService(listRepo)
 	feedSvc := services.NewFeedService(feedRepo)
 	statsSvc := services.NewStatsService(statsRepo)
@@ -70,12 +70,19 @@ func main() {
 		WithBugReports(bugSvc)
 	app := router.Build(cfg, h, logger)
 
-	// Background backfill on startup: heal and mirror missing/external book covers into Storage
+	// Background backfill on startup: heal missing authors/covers/editions into Storage
 	go func() {
 		backfillCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
-		if healed := booksSvc.BackfillMissingCovers(backfillCtx, 50); healed > 0 {
-			logger.Info("capas de livros espelhadas/corrigidas no startup", "count", healed)
+		report := booksSvc.BackfillBooksMetadata(backfillCtx, 30, false)
+		if report.HealedAuthors > 0 || report.HealedCovers > 0 || report.EditionsCreated > 0 {
+			logger.Info(
+				"backfill de metadados e capas concluído no startup",
+				"scanned", report.Scanned,
+				"healedAuthors", report.HealedAuthors,
+				"healedCovers", report.HealedCovers,
+				"editionsCreated", report.EditionsCreated,
+			)
 		}
 	}()
 
@@ -86,7 +93,7 @@ func main() {
 		_ = app.ShutdownWithContext(shutdownCtx)
 	}()
 
-	logger.Info("API Lume iniciada", "port", cfg.Port)
+	logger.Info("API Lume iniciada", "port", cfg.Port, "storageMode", storageSvc.StorageMode(), "userMediaBucket", storageSvc.UserMediaBucket())
 	if err := app.Listen(":" + cfg.Port); err != nil {
 		logger.Error("erro ao iniciar servidor", "err", err)
 		os.Exit(1)

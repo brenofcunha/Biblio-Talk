@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"time"
 )
+
+var ErrMediaStorageFailed = errors.New("falha no serviço de armazenamento de mídia")
 
 const (
 	maxCoverUploadBytes = 2 * 1024 * 1024 // 2 MB
@@ -64,6 +67,13 @@ func (s *SupabaseStorageService) UserMediaBucket() string {
 	return s.userMediaBucket
 }
 
+func (s *SupabaseStorageService) StorageMode() string {
+	if s.IsConfigured() {
+		return "supabase"
+	}
+	return "local"
+}
+
 // UploadUserMedia stores avatar/banner WebP/PNG/JPEG in Supabase Storage (user-media bucket)
 // or falls back to local disk under ./uploads/user-media when Supabase Storage is not configured.
 func (s *SupabaseStorageService) UploadUserMedia(ctx context.Context, userID, kind, contentType string, data []byte) (string, error) {
@@ -80,7 +90,10 @@ func (s *SupabaseStorageService) UploadUserMedia(ctx context.Context, userID, ki
 	if s.IsConfigured() {
 		publicURL, err := s.UploadObject(ctx, s.UserMediaBucket(), objectPath, contentType, data)
 		if err != nil {
-			return "", err
+			if strings.Contains(strings.ToLower(err.Error()), "bucket") || strings.Contains(err.Error(), "(404)") {
+				return "", fmt.Errorf("%w: bucket %q indisponível no Supabase Storage (execute supabase_storage_setup.sql): %v", ErrMediaStorageFailed, s.UserMediaBucket(), err)
+			}
+			return "", fmt.Errorf("%w: %v", ErrMediaStorageFailed, err)
 		}
 		return publicURL + cacheBust, nil
 	}
@@ -88,11 +101,11 @@ func (s *SupabaseStorageService) UploadUserMedia(ctx context.Context, userID, ki
 	// Local fallback for development without Supabase Storage
 	localDir := filepath.Join("uploads", s.UserMediaBucket(), userID)
 	if err := os.MkdirAll(localDir, 0o755); err != nil {
-		return "", fmt.Errorf("falha ao criar diretório local de mídia: %w", err)
+		return "", fmt.Errorf("%w: falha ao criar diretório local de mídia: %v", ErrMediaStorageFailed, err)
 	}
 	localFile := filepath.Join(localDir, kind+ext)
 	if err := os.WriteFile(localFile, data, 0o644); err != nil {
-		return "", fmt.Errorf("falha ao salvar imagem localmente: %w", err)
+		return "", fmt.Errorf("%w: falha ao salvar imagem localmente: %v", ErrMediaStorageFailed, err)
 	}
 	return fmt.Sprintf("%s/uploads/%s/%s%s", s.localPublicBase, s.UserMediaBucket(), objectPath, cacheBust), nil
 }

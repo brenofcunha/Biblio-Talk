@@ -68,10 +68,31 @@ type Book struct {
 	Publisher        *string   `json:"publisher" db:"publisher"`
 	PublishYear      *int      `json:"publishYear" db:"publish_year"`
 	PageCount        *int      `json:"pageCount" db:"page_count"`
+	Language         *string   `json:"language,omitempty" db:"language"`
 	CoverURL         *string   `json:"coverUrl" db:"cover_url"`
 	CoverStoragePath *string   `json:"coverStoragePath,omitempty" db:"cover_storage_path"`
 	CoverSource      *string   `json:"coverSource,omitempty" db:"cover_source"`
 	Genres           []string  `json:"genres" db:"genres"`
+	EditionsCount    int       `json:"editionsCount,omitempty" db:"-"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
+}
+
+type BookEdition struct {
+	ID               string    `json:"id" db:"id"`
+	BookID           string    `json:"bookId" db:"book_id"`
+	ExternalAPIID    *string   `json:"externalApiId,omitempty" db:"external_api_id"`
+	Title            string    `json:"title" db:"title"`
+	Author           string    `json:"author" db:"author"`
+	ISBN             *string   `json:"isbn,omitempty" db:"isbn"`
+	ISBN13           *string   `json:"isbn13,omitempty" db:"isbn_13"`
+	Publisher        *string   `json:"publisher,omitempty" db:"publisher"`
+	PublishYear      *int      `json:"publishYear,omitempty" db:"publish_year"`
+	PageCount        *int      `json:"pageCount,omitempty" db:"page_count"`
+	Language         *string   `json:"language,omitempty" db:"language"`
+	CoverURL         *string   `json:"coverUrl,omitempty" db:"cover_url"`
+	CoverStoragePath *string   `json:"coverStoragePath,omitempty" db:"cover_storage_path"`
+	Source           string    `json:"source" db:"source"`
+	IsDefault        bool      `json:"isDefault" db:"is_default"`
 	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
 }
 
@@ -223,11 +244,14 @@ type ReadingHistoryImport struct {
 }
 
 type Shelf struct {
-	ID        string    `json:"id" db:"id"`
-	UserID    string    `json:"userId" db:"user_id"`
-	BookID    string    `json:"bookId" db:"book_id"`
-	Status    string    `json:"status" db:"status"`
-	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
+	ID        string       `json:"id" db:"id"`
+	UserID    string       `json:"userId" db:"user_id"`
+	BookID    string       `json:"bookId" db:"book_id"`
+	EditionID *string      `json:"editionId,omitempty" db:"edition_id"`
+	Status    string       `json:"status" db:"status"`
+	UpdatedAt time.Time    `json:"updatedAt" db:"updated_at"`
+	Book      *Book        `json:"book,omitempty" db:"-"`
+	Edition   *BookEdition `json:"edition,omitempty" db:"-"`
 }
 
 type List struct {

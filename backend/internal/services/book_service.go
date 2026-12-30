@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"lume_api/internal/models"
@@ -19,6 +21,13 @@ var (
 	ErrInvalidCoverImage = errors.New("arquivo de capa inválido: envie uma imagem PNG, JPEG ou WebP de até 2 MB")
 	ErrStorageNotReady   = errors.New("serviço de armazenamento de imagens não configurado")
 )
+
+type BackfillReport struct {
+	Scanned         int
+	HealedAuthors   int
+	HealedCovers    int
+	EditionsCreated int
+}
 
 type BookService struct {
 	books   *repositories.BookRepository
@@ -38,44 +47,300 @@ func (s *BookService) WithStorage(storage *SupabaseStorageService) *BookService 
 	return s
 }
 
+// Search implements the Work -> Editions model: combines local and PT-prioritized external results,
+// ranks by metadata quality, deduplicates into 1 card per work, heals missing author/cover, and
+// stores alternate editions in book_editions.
 func (s *BookService) Search(ctx context.Context, query string, limit int) ([]models.Book, error) {
-	local, err := s.books.SearchLocal(ctx, query, limit)
+	if limit <= 0 {
+		limit = 10
+	}
+	local, err := s.books.SearchLocal(ctx, query, limit*3)
 	if err != nil {
 		return nil, err
 	}
-	if len(local) > 0 {
-		healed := make([]models.Book, 0, len(local))
-		for i := range local {
-			b := local[i]
-			if s.needsCoverHeal(&b) {
-				b = *s.ensureReliableCover(ctx, &b)
-			}
-			healed = append(healed, b)
+
+	localGroups := GroupByWork(local, query)
+	needExternal := len(localGroups) < limit
+	if !needExternal && len(localGroups) > 0 {
+		// Even when local matches exist, consult external APIs if top local work is incomplete
+		// (missing valid author, valid cover, or Portuguese metadata).
+		if localGroups[0].BestScore < 8 {
+			needExternal = true
 		}
-		return healed, nil
 	}
-	external, err := s.searchOpenLibrary(ctx, query, limit)
-	if err != nil || len(external) == 0 {
-		gbExternal, gbErr := s.searchGoogleBooks(ctx, query, limit)
-		if gbErr != nil {
-			if err != nil {
-				return nil, err
-			}
-			return []models.Book{}, nil
+
+	combined := make([]models.Book, 0, len(local)+limit*2)
+	combined = append(combined, local...)
+
+	if needExternal {
+		external, extErr := s.searchExternalRanked(ctx, query, limit)
+		if extErr == nil {
+			combined = append(combined, external...)
+		} else if len(local) == 0 {
+			return nil, extErr
 		}
-		external = gbExternal
 	}
-	persisted := make([]models.Book, 0, len(external))
-	for _, b := range external {
-		s.enrichMissingCover(ctx, &b)
-		saved, err := s.books.UpsertByExternalID(ctx, b)
+
+	groups := GroupByWork(combined, query)
+	if len(groups) > limit {
+		groups = groups[:limit]
+	}
+
+	persisted := make([]models.Book, 0, len(groups))
+	for _, g := range groups {
+		saved, err := s.persistWorkGroup(ctx, g)
 		if err != nil {
 			continue
 		}
-		saved = s.ensureReliableCover(ctx, saved)
 		persisted = append(persisted, *saved)
 	}
 	return persisted, nil
+}
+
+func (s *BookService) persistWorkGroup(ctx context.Context, g WorkGroup) (*models.Book, error) {
+	canonical := g.Canonical
+	canonical.Authors = CleanAuthors(canonical.Authors)
+	if !HasValidCoverURL(canonical.CoverURL) {
+		canonical.CoverURL = nil
+		canonical.CoverStoragePath = nil
+	} else {
+		normURL := NormalizeCoverURL(*canonical.CoverURL)
+		canonical.CoverURL = &normURL
+	}
+
+	var saved *models.Book
+	var err error
+	if g.ExistingLocalID != "" {
+		saved, err = s.books.UpdateBookMetadata(ctx, g.ExistingLocalID, canonical)
+	} else {
+		s.enrichMissingCover(ctx, &canonical)
+		saved, err = s.books.UpsertByExternalID(ctx, canonical)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	if s.needsCoverHeal(saved) {
+		saved = s.ensureReliableCover(ctx, saved)
+	}
+
+	// Persist canonical edition as default and up to 7 alternate editions for "Outras edições"
+	maxEditions := 8
+	editionsStored := 0
+	defaultEd := bookToEdition(saved.ID, *saved, true)
+	if _, err := s.books.UpsertEdition(ctx, defaultEd); err == nil {
+		editionsStored++
+	}
+	for _, cand := range g.Candidates {
+		if editionsStored >= maxEditions {
+			break
+		}
+		if cand.ID != "" && cand.ID == saved.ID && cand.ExternalAPIID == saved.ExternalAPIID {
+			continue
+		}
+		ed := bookToEdition(saved.ID, cand, false)
+		if ed.CoverURL != nil && HasValidCoverURL(ed.CoverURL) {
+			normURL := NormalizeCoverURL(*ed.CoverURL)
+			ed.CoverURL = &normURL
+		} else {
+			ed.CoverURL = nil
+		}
+		if _, err := s.books.UpsertEdition(ctx, ed); err == nil {
+			editionsStored++
+		}
+	}
+
+	if editions, err := s.books.ListEditionsByBookID(ctx, saved.ID); err == nil {
+		saved.EditionsCount = len(editions)
+	} else if editionsStored > 0 {
+		saved.EditionsCount = editionsStored
+	}
+	return saved, nil
+}
+
+// EnsureBookEnriched heals missing author or missing/unmirrored cover for a persisted book
+// using the best external PT-prioritized edition, without overwriting user-uploaded covers.
+func (s *BookService) EnsureBookEnriched(ctx context.Context, bookID string) (*models.Book, error) {
+	if s.books == nil {
+		return nil, nil
+	}
+	book, err := s.books.GetByID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	return s.enrichPersistedBook(ctx, book, false)
+}
+
+func (s *BookService) enrichPersistedBook(ctx context.Context, book *models.Book, dryRun bool) (*models.Book, error) {
+	if book == nil {
+		return nil, nil
+	}
+	missingAuthor := !HasValidAuthor(book.Authors)
+	missingCover := !HasValidCoverURL(book.CoverURL)
+	needsMirror := s.needsCoverHeal(book)
+
+	if dryRun {
+		return book, nil
+	}
+
+	if missingAuthor || missingCover {
+		query := strings.TrimSpace(book.Title)
+		cleanAuthors := CleanAuthors(book.Authors)
+		if len(cleanAuthors) > 0 {
+			query = query + " " + cleanAuthors[0]
+		}
+		if query != "" {
+			external, extErr := s.searchExternalRanked(ctx, query, 6)
+			if extErr == nil && len(external) > 0 {
+				if best := pickBestMatchForBook(*book, external); best != nil {
+					merged := *book
+					if missingAuthor && HasValidAuthor(best.Authors) {
+						merged.Authors = CleanAuthors(best.Authors)
+					}
+					if missingCover && HasValidCoverURL(best.CoverURL) && (book.CoverSource == nil || *book.CoverSource != "upload") {
+						normURL := NormalizeCoverURL(*best.CoverURL)
+						merged.CoverURL = &normURL
+						merged.CoverSource = best.CoverSource
+						merged.CoverStoragePath = nil
+					}
+					if merged.Language == nil && best.Language != nil {
+						merged.Language = best.Language
+					}
+					if (merged.Description == nil || strings.TrimSpace(*merged.Description) == "") && best.Description != nil {
+						merged.Description = best.Description
+					}
+					if merged.ISBN == nil && best.ISBN != nil {
+						merged.ISBN = best.ISBN
+					}
+					if merged.ISBN13 == nil && best.ISBN13 != nil {
+						merged.ISBN13 = best.ISBN13
+					}
+					if merged.Publisher == nil && best.Publisher != nil {
+						merged.Publisher = best.Publisher
+					}
+					if merged.PublishYear == nil && best.PublishYear != nil {
+						merged.PublishYear = best.PublishYear
+					}
+					if merged.PageCount == nil && best.PageCount != nil {
+						merged.PageCount = best.PageCount
+					}
+					if updated, err := s.books.UpdateBookMetadata(ctx, book.ID, merged); err == nil {
+						book = updated
+					}
+					_, _ = s.books.UpsertEdition(ctx, bookToEdition(book.ID, *best, true))
+				}
+			}
+		}
+	}
+
+	if needsMirror || s.needsCoverHeal(book) {
+		book = s.ensureReliableCover(ctx, book)
+	}
+
+	// Ensure at least one default edition row exists
+	if editions, err := s.books.ListEditionsByBookID(ctx, book.ID); err == nil {
+		if len(editions) == 0 {
+			_, _ = s.books.UpsertEdition(ctx, bookToEdition(book.ID, *book, true))
+			book.EditionsCount = 1
+		} else {
+			book.EditionsCount = len(editions)
+		}
+	}
+	return book, nil
+}
+
+func pickBestMatchForBook(target models.Book, candidates []models.Book) *models.Book {
+	targetTitle := NormalizeTitleForWork(target.Title)
+	targetAuthor := primaryNormalizedAuthor(target.Authors)
+	targetScore := ScoreBookCandidate(target)
+
+	var best *models.Book
+	for i := range candidates {
+		c := candidates[i]
+		if NormalizeTitleForWork(c.Title) != targetTitle {
+			continue
+		}
+		if targetAuthor != "" {
+			candAuthor := primaryNormalizedAuthor(c.Authors)
+			if candAuthor != "" && !authorsMatchForWork(targetAuthor, candAuthor) {
+				continue
+			}
+		}
+		if ScoreBookCandidate(c) <= targetScore && HasValidAuthor(target.Authors) && HasValidCoverURL(target.CoverURL) {
+			continue
+		}
+		if best == nil || isBetterCandidate(c, *best) {
+			cp := c
+			best = &cp
+		}
+	}
+	return best
+}
+
+// ListEditions returns all editions for a work, lazily fetching and caching external editions
+// when the work currently has 1 or fewer stored editions.
+func (s *BookService) ListEditions(ctx context.Context, bookID string) ([]models.BookEdition, error) {
+	book, err := s.books.GetByID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	editions, err := s.books.ListEditionsByBookID(ctx, bookID)
+	if err != nil {
+		return nil, err
+	}
+	if len(editions) == 0 {
+		if ed, err := s.books.UpsertEdition(ctx, bookToEdition(book.ID, *book, true)); err == nil {
+			editions = append(editions, *ed)
+		}
+	}
+	if len(editions) <= 1 && strings.TrimSpace(book.Title) != "" {
+		query := strings.TrimSpace(book.Title)
+		if clean := CleanAuthors(book.Authors); len(clean) > 0 {
+			query += " " + clean[0]
+		}
+		fetchCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		external, extErr := s.searchExternalRanked(fetchCtx, query, 8)
+		if extErr == nil && len(external) > 0 {
+			targetTitle := NormalizeTitleForWork(book.Title)
+			targetAuthor := primaryNormalizedAuthor(book.Authors)
+			for _, cand := range external {
+				if NormalizeTitleForWork(cand.Title) != targetTitle {
+					continue
+				}
+				if targetAuthor != "" {
+					candAuthor := primaryNormalizedAuthor(cand.Authors)
+					if candAuthor != "" && !authorsMatchForWork(targetAuthor, candAuthor) {
+						continue
+					}
+				}
+				ed := bookToEdition(book.ID, cand, false)
+				if ed.CoverURL != nil && HasValidCoverURL(ed.CoverURL) {
+					normURL := NormalizeCoverURL(*ed.CoverURL)
+					ed.CoverURL = &normURL
+				} else {
+					ed.CoverURL = nil
+				}
+				_, _ = s.books.UpsertEdition(ctx, ed)
+			}
+			if refreshed, err := s.books.ListEditionsByBookID(ctx, bookID); err == nil {
+				editions = refreshed
+			}
+		}
+	}
+
+	sort.SliceStable(editions, func(i, j int) bool {
+		if editions[i].IsDefault != editions[j].IsDefault {
+			return editions[i].IsDefault
+		}
+		si := ScoreEdition(editions[i])
+		sj := ScoreEdition(editions[j])
+		if si != sj {
+			return si > sj
+		}
+		return IsPortuguese(editions[i].Language) && !IsPortuguese(editions[j].Language)
+	})
+	return editions, nil
 }
 
 func (s *BookService) UploadCover(ctx context.Context, bookID, contentType string, data []byte) (*models.Book, error) {
@@ -113,7 +378,7 @@ func (s *BookService) needsCoverHeal(b *models.Book) bool {
 	if b.CoverSource != nil && *b.CoverSource == "upload" {
 		return false
 	}
-	if b.CoverURL == nil || strings.TrimSpace(*b.CoverURL) == "" {
+	if !HasValidCoverURL(b.CoverURL) {
 		return true
 	}
 	// If Supabase Storage is configured in production, ensure every cover is mirrored into Supabase Storage
@@ -124,7 +389,7 @@ func (s *BookService) needsCoverHeal(b *models.Book) bool {
 		if !strings.Contains(*b.CoverURL, "/storage/v1/object/public/") {
 			return true
 		}
-	} else if b.CoverStoragePath == nil || strings.TrimSpace(*b.CoverStoragePath) == "" {
+	} else if s.storage != nil && (b.CoverStoragePath == nil || strings.TrimSpace(*b.CoverStoragePath) == "") {
 		// Locally also mirror external covers so broken third-party hotlinks never happen
 		return true
 	}
@@ -132,7 +397,7 @@ func (s *BookService) needsCoverHeal(b *models.Book) bool {
 }
 
 // ensureReliableCover guarantees a valid, mirrored cover via cascade:
-// existing URL -> Open Library ISBN -> Google Books (ISBN / title+author), persisted in Storage.
+// existing URL -> Open Library ISBN -> Google Books (ISBN / title+author, PT-first), persisted in Storage.
 func (s *BookService) ensureReliableCover(ctx context.Context, saved *models.Book) *models.Book {
 	if saved == nil || !s.needsCoverHeal(saved) {
 		return saved
@@ -147,7 +412,7 @@ func (s *BookService) ensureReliableCover(ctx context.Context, saved *models.Boo
 		source string
 	}
 	candidates := []candidate{}
-	if saved.CoverURL != nil && strings.TrimSpace(*saved.CoverURL) != "" {
+	if HasValidCoverURL(saved.CoverURL) {
 		src := "openlibrary"
 		if saved.CoverSource != nil && *saved.CoverSource != "" {
 			src = *saved.CoverSource
@@ -190,13 +455,12 @@ func (s *BookService) ensureReliableCover(ctx context.Context, saved *models.Boo
 		}
 	}
 
-	// Fallback: Google Books lookup by ISBN or Title+Author
+	// Fallback: Google Books lookup by ISBN or Title+Author (PT-first)
 	if gbCover := s.lookupGoogleBooksCover(ctx, saved); gbCover != "" {
 		if updated := tryMirror(gbCover, "google_books"); updated != nil {
 			return updated
 		}
-		// Even if mirroring fails transiently, save normalized HTTPS URL if book had no cover
-		if saved.CoverURL == nil || strings.TrimSpace(*saved.CoverURL) == "" {
+		if !HasValidCoverURL(saved.CoverURL) {
 			if updated, err := s.books.UpdateCover(ctx, saved.ID, gbCover, nil, "google_books"); err == nil {
 				return updated
 			}
@@ -206,74 +470,82 @@ func (s *BookService) ensureReliableCover(ctx context.Context, saved *models.Boo
 	return saved
 }
 
-// BackfillMissingCovers heals existing database books whose covers are missing or unmirrored.
+// BackfillMissingCovers heals existing database books whose covers/authors/editions are missing or unmirrored.
 func (s *BookService) BackfillMissingCovers(ctx context.Context, batchLimit int) int {
-	if s.books == nil || s.storage == nil {
-		return 0
+	report := s.BackfillBooksMetadata(ctx, batchLimit, false)
+	return report.HealedCovers + report.HealedAuthors
+}
+
+// BackfillBooksMetadata safely backfills missing authors, covers, and default editions for existing books.
+func (s *BookService) BackfillBooksMetadata(ctx context.Context, batchLimit int, dryRun bool) BackfillReport {
+	var report BackfillReport
+	if s.books == nil {
+		return report
 	}
 	if batchLimit <= 0 {
 		batchLimit = 40
 	}
-	books, err := s.books.ListBooksNeedingCoverHeal(ctx, batchLimit)
+	books, err := s.books.ListBooksNeedingMetadataHeal(ctx, batchLimit)
 	if err != nil {
-		return 0
+		return report
 	}
-	healed := 0
+	report.Scanned = len(books)
+	if dryRun {
+		return report
+	}
 	for i := range books {
 		if ctx.Err() != nil {
 			break
 		}
-		b := books[i]
-		beforeURL := ""
-		if b.CoverURL != nil {
-			beforeURL = *b.CoverURL
+		before := books[i]
+		hadAuthor := HasValidAuthor(before.Authors)
+		beforeCover := ""
+		if before.CoverURL != nil {
+			beforeCover = *before.CoverURL
 		}
-		after := s.ensureReliableCover(ctx, &b)
-		if after != nil && after.CoverStoragePath != nil && (*after.CoverURL != beforeURL || *after.CoverStoragePath != "") {
-			healed++
+		beforeStorage := ""
+		if before.CoverStoragePath != nil {
+			beforeStorage = *before.CoverStoragePath
+		}
+		beforeEditions, _ := s.books.ListEditionsByBookID(ctx, before.ID)
+
+		after, err := s.enrichPersistedBook(ctx, &before, false)
+		if err != nil || after == nil {
+			continue
+		}
+		if !hadAuthor && HasValidAuthor(after.Authors) {
+			report.HealedAuthors++
+		}
+		afterCover := ""
+		if after.CoverURL != nil {
+			afterCover = *after.CoverURL
+		}
+		afterStorage := ""
+		if after.CoverStoragePath != nil {
+			afterStorage = *after.CoverStoragePath
+		}
+		if (afterCover != "" && afterCover != beforeCover) || (afterStorage != "" && afterStorage != beforeStorage) {
+			report.HealedCovers++
+		}
+		if len(beforeEditions) == 0 && after.EditionsCount > 0 {
+			report.EditionsCreated += after.EditionsCount
 		}
 	}
-	return healed
+	return report
 }
 
 func (s *BookService) enrichMissingCover(ctx context.Context, b *models.Book) {
-	if b.CoverURL != nil && strings.TrimSpace(*b.CoverURL) != "" {
+	if HasValidCoverURL(b.CoverURL) {
 		normalized := NormalizeCoverURL(*b.CoverURL)
 		b.CoverURL = &normalized
 		return
 	}
-	// Step 2: Fallback to Google Books API when Open Library has no cover
 	gbCover := s.lookupGoogleBooksCover(ctx, b)
 	if gbCover != "" {
 		src := "google_books"
 		b.CoverURL = &gbCover
 		b.CoverSource = &src
 	}
-}
-
-func (s *BookService) mirrorCoverIfNeeded(ctx context.Context, saved *models.Book) *models.Book {
-	if saved == nil || s.storage == nil || !s.storage.IsConfigured() {
-		return saved
-	}
-	if saved.CoverStoragePath != nil && strings.TrimSpace(*saved.CoverStoragePath) != "" {
-		return saved
-	}
-	if saved.CoverURL == nil || strings.TrimSpace(*saved.CoverURL) == "" {
-		return saved
-	}
-	publicURL, storagePath, err := s.storage.MirrorRemoteImage(ctx, s.storage.CoversBucket(), saved.ID, *saved.CoverURL)
-	if err != nil {
-		return saved
-	}
-	source := "openlibrary"
-	if saved.CoverSource != nil && *saved.CoverSource != "" {
-		source = *saved.CoverSource
-	}
-	updated, err := s.books.UpdateCover(ctx, saved.ID, publicURL, &storagePath, source)
-	if err != nil {
-		return saved
-	}
-	return updated
 }
 
 func (s *BookService) lookupGoogleBooksCover(ctx context.Context, b *models.Book) string {
@@ -284,14 +556,24 @@ func (s *BookService) lookupGoogleBooksCover(ctx context.Context, b *models.Book
 		q = "isbn:" + *b.ISBN
 	} else if strings.TrimSpace(b.Title) != "" {
 		q = "intitle:" + strings.TrimSpace(b.Title)
-		if len(b.Authors) > 0 && strings.TrimSpace(b.Authors[0]) != "" {
-			q += "+inauthor:" + strings.TrimSpace(b.Authors[0])
+		if clean := CleanAuthors(b.Authors); len(clean) > 0 {
+			q += "+inauthor:" + clean[0]
 		}
 	} else {
 		return ""
 	}
 
+	if cover := s.queryGoogleBooksSingleCover(ctx, q, "pt"); cover != "" {
+		return cover
+	}
+	return s.queryGoogleBooksSingleCover(ctx, q, "")
+}
+
+func (s *BookService) queryGoogleBooksSingleCover(ctx context.Context, q, langRestrict string) string {
 	u := fmt.Sprintf("%s/volumes?q=%s&maxResults=1", strings.TrimRight(s.gbURL, "/"), url.QueryEscape(q))
+	if langRestrict != "" {
+		u += "&langRestrict=" + url.QueryEscape(langRestrict)
+	}
 	if s.gbKey != "" {
 		u += "&key=" + url.QueryEscape(s.gbKey)
 	}
@@ -324,7 +606,11 @@ func (s *BookService) lookupGoogleBooksCover(ctx context.Context, b *models.Book
 	if raw == "" {
 		raw = payload.Items[0].VolumeInfo.ImageLinks.SmallThumbnail
 	}
-	return NormalizeCoverURL(raw)
+	norm := NormalizeCoverURL(raw)
+	if !HasValidCoverURL(&norm) {
+		return ""
+	}
+	return norm
 }
 
 func extractISBN13(candidates []string) *string {
@@ -346,16 +632,106 @@ func extractISBN13(candidates []string) *string {
 	return nil
 }
 
-func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit int) ([]models.Book, error) {
-	u := fmt.Sprintf("%s/search.json?q=%s&limit=%d", strings.TrimRight(s.openURL, "/"), url.QueryEscape(query), limit)
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+// searchExternalRanked queries Google Books (langRestrict=pt) and Open Library (language:por)
+// in parallel, falling back to an unrestricted search only when no strong PT result is found.
+func (s *BookService) searchExternalRanked(ctx context.Context, query string, limit int) ([]models.Book, error) {
+	fetchLimit := limit
+	if fetchLimit < 8 {
+		fetchLimit = 8
+	}
+	if fetchLimit > 20 {
+		fetchLimit = 20
+	}
+
+	var (
+		gbPT, olPT       []models.Book
+		gbPTErr, olPTErr error
+		wg               sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		gbPT, gbPTErr = s.searchGoogleBooks(ctx, query, fetchLimit, "pt")
+	}()
+	go func() {
+		defer wg.Done()
+		olPT, olPTErr = s.searchOpenLibrary(ctx, query, fetchLimit, true)
+	}()
+	wg.Wait()
+
+	out := make([]models.Book, 0, len(gbPT)+len(olPT))
+	out = append(out, gbPT...)
+	out = append(out, olPT...)
+
+	hasStrongPT := false
+	for _, b := range out {
+		if IsPortuguese(b.Language) && ScoreBookCandidate(b) >= 8 {
+			hasStrongPT = true
+			break
+		}
+	}
+
+	// Controlled fallback: if Portuguese-restricted search yielded no strong match, query unrestricted.
+	if !hasStrongPT {
+		fallbackLimit := limit
+		if fallbackLimit < 6 {
+			fallbackLimit = 6
+		}
+		if fallbackLimit > 12 {
+			fallbackLimit = 12
+		}
+		var (
+			gbAny, olAny       []models.Book
+			gbAnyErr, olAnyErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			gbAny, gbAnyErr = s.searchGoogleBooks(ctx, query, fallbackLimit, "")
+		}()
+		go func() {
+			defer wg.Done()
+			olAny, olAnyErr = s.searchOpenLibrary(ctx, query, fallbackLimit, false)
+		}()
+		wg.Wait()
+		out = append(out, gbAny...)
+		out = append(out, olAny...)
+
+		if len(out) == 0 {
+			if gbPTErr != nil && olPTErr != nil && gbAnyErr != nil && olAnyErr != nil {
+				return nil, gbAnyErr
+			}
+		}
+	}
+
+	return out, nil
+}
+
+func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit int, preferPT bool) ([]models.Book, error) {
+	if strings.TrimSpace(s.openURL) == "" {
+		return nil, nil
+	}
+	qParam := strings.TrimSpace(query)
+	if preferPT {
+		qParam = qParam + " language:por"
+	}
+	u := fmt.Sprintf(
+		"%s/search.json?q=%s&limit=%d&fields=key,title,author_name,first_sentence,isbn,publisher,first_publish_year,cover_i,language,number_of_pages_median",
+		strings.TrimRight(s.openURL, "/"),
+		url.QueryEscape(qParam),
+		limit,
+	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("open library indisponível")
+		return nil, fmt.Errorf("open library indisponível (%d)", resp.StatusCode)
 	}
 	var payload struct {
 		Docs []struct {
@@ -367,30 +743,59 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 			Publisher     []string `json:"publisher"`
 			FirstPublish  int      `json:"first_publish_year"`
 			CoverID       int      `json:"cover_i"`
+			Language      []string `json:"language"`
+			PageMedian    int      `json:"number_of_pages_median"`
 		} `json:"docs"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
-	out := []models.Book{}
+	out := make([]models.Book, 0, len(payload.Docs))
 	for _, d := range payload.Docs {
+		if strings.TrimSpace(d.Title) == "" {
+			continue
+		}
 		var description *string
-		if len(d.FirstSentence) > 0 {
-			description = &d.FirstSentence[0]
+		if len(d.FirstSentence) > 0 && strings.TrimSpace(d.FirstSentence[0]) != "" {
+			desc := strings.TrimSpace(d.FirstSentence[0])
+			description = &desc
 		}
 		var isbn *string
-		if len(d.ISBN) > 0 {
-			isbn = &d.ISBN[0]
+		if len(d.ISBN) > 0 && strings.TrimSpace(d.ISBN[0]) != "" {
+			v := strings.TrimSpace(d.ISBN[0])
+			isbn = &v
 		}
 		isbn13 := extractISBN13(d.ISBN)
 		var publisher *string
-		if len(d.Publisher) > 0 {
-			publisher = &d.Publisher[0]
+		if len(d.Publisher) > 0 && strings.TrimSpace(d.Publisher[0]) != "" {
+			v := strings.TrimSpace(d.Publisher[0])
+			publisher = &v
 		}
 		var year *int
 		if d.FirstPublish > 0 {
 			y := d.FirstPublish
 			year = &y
+		}
+		var pageCount *int
+		if d.PageMedian > 0 {
+			p := d.PageMedian
+			pageCount = &p
+		}
+		var lang *string
+		for _, rawLang := range d.Language {
+			nl := NormalizeLanguage(rawLang)
+			if nl == "pt" || nl == "pt-BR" {
+				lang = &nl
+				break
+			}
+			if lang == nil && nl != "" {
+				v := nl
+				lang = &v
+			}
+		}
+		if lang == nil && preferPT {
+			pt := "pt"
+			lang = &pt
 		}
 		var cover *string
 		var coverSource *string
@@ -408,13 +813,15 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 		ext := d.Key
 		out = append(out, models.Book{
 			ExternalAPIID: &ext,
-			Title:         d.Title,
-			Authors:       d.AuthorName,
+			Title:         strings.TrimSpace(d.Title),
+			Authors:       CleanAuthors(d.AuthorName),
 			Description:   description,
 			ISBN:          isbn,
 			ISBN13:        isbn13,
 			Publisher:     publisher,
 			PublishYear:   year,
+			PageCount:     pageCount,
+			Language:      lang,
 			CoverURL:      cover,
 			CoverSource:   coverSource,
 			Genres:        []string{},
@@ -423,19 +830,28 @@ func (s *BookService) searchOpenLibrary(ctx context.Context, query string, limit
 	return out, nil
 }
 
-func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit int) ([]models.Book, error) {
-	u := fmt.Sprintf("%s/volumes?q=%s&maxResults=%d", strings.TrimRight(s.gbURL, "/"), url.QueryEscape(query), limit)
+func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit int, langRestrict string) ([]models.Book, error) {
+	if strings.TrimSpace(s.gbURL) == "" {
+		return nil, nil
+	}
+	u := fmt.Sprintf("%s/volumes?q=%s&maxResults=%d", strings.TrimRight(s.gbURL, "/"), url.QueryEscape(strings.TrimSpace(query)), limit)
+	if langRestrict != "" {
+		u += "&langRestrict=" + url.QueryEscape(langRestrict)
+	}
 	if s.gbKey != "" {
 		u += "&key=" + url.QueryEscape(s.gbKey)
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := s.http.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("google books indisponível")
+		return nil, fmt.Errorf("google books indisponível (%d)", resp.StatusCode)
 	}
 	var payload struct {
 		Items []struct {
@@ -447,6 +863,7 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 				Publisher           string   `json:"publisher"`
 				PublishedDate       string   `json:"publishedDate"`
 				PageCount           int      `json:"pageCount"`
+				Language            string   `json:"language"`
 				Categories          []string `json:"categories"`
 				IndustryIdentifiers []struct {
 					Type       string `json:"type"`
@@ -462,12 +879,16 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
-	out := []models.Book{}
+	out := make([]models.Book, 0, len(payload.Items))
 	for _, item := range payload.Items {
 		vi := item.VolumeInfo
+		if strings.TrimSpace(vi.Title) == "" {
+			continue
+		}
 		var description *string
 		if strings.TrimSpace(vi.Description) != "" {
-			description = &vi.Description
+			desc := strings.TrimSpace(vi.Description)
+			description = &desc
 		}
 		var year *int
 		if len(vi.PublishedDate) >= 4 {
@@ -491,8 +912,16 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		}
 		isbn13 := extractISBN13(isbnCandidates)
 		var publisher *string
-		if vi.Publisher != "" {
-			publisher = &vi.Publisher
+		if strings.TrimSpace(vi.Publisher) != "" {
+			pub := strings.TrimSpace(vi.Publisher)
+			publisher = &pub
+		}
+		var lang *string
+		if nl := NormalizeLanguage(vi.Language); nl != "" {
+			lang = &nl
+		} else if langRestrict != "" {
+			nl := NormalizeLanguage(langRestrict)
+			lang = &nl
 		}
 		var cover *string
 		var coverSource *string
@@ -500,7 +929,7 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		if rawCover == "" {
 			rawCover = vi.ImageLinks.SmallThumbnail
 		}
-		if normalized := NormalizeCoverURL(rawCover); normalized != "" {
+		if normalized := NormalizeCoverURL(rawCover); HasValidCoverURL(&normalized) {
 			src := "google_books"
 			cover = &normalized
 			coverSource = &src
@@ -508,14 +937,15 @@ func (s *BookService) searchGoogleBooks(ctx context.Context, query string, limit
 		ext := item.ID
 		out = append(out, models.Book{
 			ExternalAPIID: &ext,
-			Title:         vi.Title,
-			Authors:       vi.Authors,
+			Title:         strings.TrimSpace(vi.Title),
+			Authors:       CleanAuthors(vi.Authors),
 			Description:   description,
 			ISBN:          isbn,
 			ISBN13:        isbn13,
 			Publisher:     publisher,
 			PublishYear:   year,
 			PageCount:     pageCount,
+			Language:      lang,
 			CoverURL:      cover,
 			CoverSource:   coverSource,
 			Genres:        vi.Categories,
@@ -529,8 +959,12 @@ func (s *BookService) GetDetail(ctx context.Context, id string) (map[string]inte
 	if err != nil {
 		return nil, err
 	}
-	if book, ok := detail["book"].(*models.Book); ok && s.needsCoverHeal(book) {
-		detail["book"] = s.ensureReliableCover(ctx, book)
+	if book, ok := detail["book"].(*models.Book); ok {
+		if !HasValidAuthor(book.Authors) || s.needsCoverHeal(book) {
+			if enriched, err := s.enrichPersistedBook(ctx, book, false); err == nil && enriched != nil {
+				detail["book"] = enriched
+			}
+		}
 	}
 	return detail, nil
 }

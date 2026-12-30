@@ -8,19 +8,49 @@ import (
 	"lume_api/internal/repositories"
 )
 
-type ShelfService struct{ repo *repositories.ShelfRepository }
+type ShelfService struct {
+	repo  *repositories.ShelfRepository
+	books *BookService
+}
 
 func NewShelfService(repo *repositories.ShelfRepository) *ShelfService {
 	return &ShelfService{repo: repo}
 }
 
+func (s *ShelfService) WithBooks(books *BookService) *ShelfService {
+	s.books = books
+	return s
+}
+
 func (s *ShelfService) Upsert(ctx context.Context, userID, bookID, status string) error {
+	return s.UpsertWithEdition(ctx, userID, bookID, status, nil)
+}
+
+func (s *ShelfService) UpsertWithEdition(ctx context.Context, userID, bookID, status string, editionID *string) error {
 	switch status {
 	case "tbr", "reading", "read", "abandoned":
 	default:
 		return errors.New("status deve ser tbr, reading, read ou abandoned")
 	}
-	return s.repo.Upsert(ctx, userID, bookID, status)
+	if s.books != nil {
+		// Best-effort enrichment so books added to shelf never stay without valid author/cover
+		_, _ = s.books.EnsureBookEnriched(ctx, bookID)
+	}
+	return s.repo.UpsertWithEdition(ctx, userID, bookID, status, editionID)
+}
+
+func (s *ShelfService) SelectEdition(ctx context.Context, userID, bookID, editionID string) (*models.BookEdition, error) {
+	if editionID == "" {
+		return nil, errors.New("editionId é obrigatório")
+	}
+	return s.repo.UpdateEdition(ctx, userID, bookID, editionID)
+}
+
+func (s *ShelfService) SelectEditionByEntryID(ctx context.Context, userID, entryID, editionID string) (*models.BookEdition, error) {
+	if editionID == "" {
+		return nil, errors.New("editionId é obrigatório")
+	}
+	return s.repo.UpdateEditionByEntryID(ctx, userID, entryID, editionID)
 }
 
 func (s *ShelfService) Remove(ctx context.Context, userID, bookID string) error {

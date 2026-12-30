@@ -12,7 +12,7 @@ var usernamePattern = regexp.MustCompile(`^[a-z0-9_]{3,30}$`)
 
 func ValidateUsername(username string) error {
 	if !usernamePattern.MatchString(username) {
-		return fmt.Errorf("%w: o nome de usuário deve ter de 3 a 30 caracteres (letras, números e _)", ErrValidation)
+		return fmt.Errorf("%w: o nome de usuário deve ter de 3 a 30 caracteres (letras sem acento, números opcionais ou _, sem espaços)", ErrValidation)
 	}
 	return nil
 }

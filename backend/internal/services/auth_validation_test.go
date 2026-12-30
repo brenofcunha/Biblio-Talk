@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -50,5 +51,21 @@ func TestRevokeUserSessionRejectsInvalidID(t *testing.T) {
 	err := service.RevokeUserSession(context.Background(), "user-id", "not-a-uuid")
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("RevokeUserSession error = %v, want ErrValidation", err)
+	}
+}
+
+func TestBuildActionEmailAndMultipart(t *testing.T) {
+	token := "abc123_XYZ-token"
+	link := "https://biblio-talk.vercel.app/?resetToken=" + token
+	textBody, htmlBody := buildActionEmail("Redefina sua senha", "Use o link ou código:", link, token)
+	if !strings.Contains(textBody, token) || !strings.Contains(textBody, link) {
+		t.Fatalf("textBody missing token or link: %q", textBody)
+	}
+	if !strings.Contains(htmlBody, token) || !strings.Contains(htmlBody, "user-select:all") {
+		t.Fatalf("htmlBody missing copyable token box")
+	}
+	msg := buildSMTPMessage("lume@example.com", "user@example.com", "Redefina sua senha", textBody, htmlBody)
+	if !strings.Contains(msg, "multipart/alternative") || !strings.Contains(msg, "text/html") {
+		t.Fatalf("SMTP message missing multipart/alternative HTML")
 	}
 }

@@ -13,7 +13,10 @@ import (
 )
 
 func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.App {
-	app := fiber.New(fiber.Config{ErrorHandler: middleware.ErrorHandler})
+	app := fiber.New(fiber.Config{
+		BodyLimit:    10 * 1024 * 1024,
+		ErrorHandler: middleware.ErrorHandler,
+	})
 	app.Use(middleware.RequestID())
 	app.Use(middleware.SlogRequest(logger))
 	app.Use(cors.New(cors.Config{AllowOrigins: cfg.AllowedOrigin, AllowHeaders: "Origin,Content-Type,Accept,Authorization,X-Request-Id", AllowCredentials: true}))
@@ -72,6 +75,7 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	books := v1.Group("/books")
 	books.Get("/search", h.SearchBooks)
 	books.Get("/popular", h.PopularBooks)
+	books.Get("/:id/editions", h.BookEditions)
 	books.Get("/:id", h.BookDetail)
 	books.Post("/:id/cover", authRequired, h.UploadBookCover)
 
@@ -88,7 +92,11 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 
 	shelf := v1.Group("/shelf", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
 	shelf.Put("/", h.UpsertShelf)
+	shelf.Patch("/:bookId/edition", h.UpdateShelfEdition)
 	shelf.Delete("/:bookId", h.RemoveShelfBook)
+
+	library := v1.Group("/library", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
+	library.Patch("/:entryId/edition", h.UpdateLibraryEntryEdition)
 
 	reading := v1.Group("/reading-sessions", middleware.AuthRequired(cfg.JWTSecret, h.Auth.ValidateSession))
 	reading.Post("/", h.CreateReadingSession)

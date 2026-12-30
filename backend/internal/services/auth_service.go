@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"html"
 	"strings"
 	"time"
 
@@ -212,6 +213,7 @@ func (s *AuthService) RequestEmailVerification(ctx context.Context, email string
 }
 
 func (s *AuthService) VerifyEmail(ctx context.Context, token string) error {
+	token = strings.TrimSpace(token)
 	if token == "" {
 		return ErrInvalidToken
 	}
@@ -234,6 +236,7 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email string) er
 }
 
 func (s *AuthService) ResetPassword(ctx context.Context, token, password string) error {
+	token = strings.TrimSpace(token)
 	if token == "" {
 		return ErrInvalidToken
 	}
@@ -285,6 +288,37 @@ func (s *AuthService) createSession(ctx context.Context, user *models.User) (*Au
 	return &AuthSession{User: user, AccessToken: accessToken, RefreshToken: refreshToken, SessionID: sessionID}, nil
 }
 
+type multipartEmailSender interface {
+	SendMultipart(ctx context.Context, to, subject, textBody, htmlBody string) error
+}
+
+func buildActionEmail(subject, intro, link, token string) (string, string) {
+	textBody := intro + "\n\n" +
+		link + "\n\n" +
+		"Código de verificação (copie e cole no Lume):\n" +
+		token + "\n\n" +
+		"Este código e o link expiram em uma hora. Se você não solicitou esta ação, ignore esta mensagem."
+
+	escSubject := html.EscapeString(subject)
+	escIntro := html.EscapeString(intro)
+	escLink := html.EscapeString(link)
+	escToken := html.EscapeString(token)
+	htmlBody := `<!doctype html><html lang="pt-BR"><body style="margin:0;padding:24px;background:#ECE9DF;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#17211C;">` +
+		`<div style="max-width:520px;margin:0 auto;background:#F4F2E9;border:1px solid #D9DDD3;border-radius:20px;padding:28px;">` +
+		`<div style="font-family:Georgia,serif;font-size:26px;font-weight:600;color:#2D5A4C;margin-bottom:14px;">Lume</div>` +
+		`<h1 style="font-family:Georgia,serif;font-size:22px;margin:0 0 12px;color:#17211C;">` + escSubject + `</h1>` +
+		`<p style="font-size:15px;line-height:1.5;color:#56635C;margin:0 0 20px;">` + escIntro + `</p>` +
+		`<p style="margin:0 0 22px;"><a href="` + escLink + `" style="display:inline-block;background:#2D5A4C;color:#F4F2E9;text-decoration:none;font-weight:600;font-size:15px;padding:13px 22px;border-radius:28px;">Abrir no Lume</a></p>` +
+		`<div style="background:#ECE9DF;border:1px dashed #2D5A4C;border-radius:14px;padding:16px;margin:0 0 18px;">` +
+		`<div style="font-size:12px;font-weight:600;text-transform:uppercase;letter-spacing:0.04em;color:#2D5A4C;margin-bottom:8px;">Código de verificação (toque para selecionar e copiar)</div>` +
+		`<div style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:15px;line-height:1.45;word-break:break-all;color:#17211C;-webkit-user-select:all;user-select:all;">` + escToken + `</div>` +
+		`</div>` +
+		`<p style="font-size:12px;line-height:1.45;color:#56635C;word-break:break-all;margin:0 0 12px;">Link direto: <a href="` + escLink + `" style="color:#2D5A4C;">` + escLink + `</a></p>` +
+		`<p style="font-size:12px;line-height:1.45;color:#56635C;margin:0;">Este código e o link expiram em uma hora. Se você não solicitou esta ação, ignore esta mensagem.</p>` +
+		`</div></body></html>`
+	return textBody, htmlBody
+}
+
 func (s *AuthService) sendActionToken(ctx context.Context, user *models.User, purpose, queryKey, subject, intro string) error {
 	if s.mailer == nil || !s.mailer.Ready() {
 		return ErrEmailUnavailable
@@ -297,8 +331,14 @@ func (s *AuthService) sendActionToken(ctx context.Context, user *models.User, pu
 		return err
 	}
 	link := s.frontendURL + "/?" + queryKey + "=" + token
-	body := intro + "\n\n" + link + "\n\nEste link expira em uma hora. Se você não solicitou esta ação, ignore esta mensagem."
-	if err := s.mailer.Send(ctx, user.Email, subject, body); err != nil {
+	textBody, htmlBody := buildActionEmail(subject, intro, link, token)
+	if mp, ok := s.mailer.(multipartEmailSender); ok {
+		if err := mp.SendMultipart(ctx, user.Email, subject, textBody, htmlBody); err != nil {
+			return fmt.Errorf("%w: %v", ErrEmailUnavailable, err)
+		}
+		return nil
+	}
+	if err := s.mailer.Send(ctx, user.Email, subject, textBody); err != nil {
 		return fmt.Errorf("%w: %v", ErrEmailUnavailable, err)
 	}
 	return nil
