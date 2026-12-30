@@ -1,7 +1,7 @@
 import { discover } from "./client";
 import { Follow } from "./social";
 import { useJournal, Rating } from "./journal";
-import { Actions, Library as AccountLibrary, Save, Signup } from "./connected";
+import { Actions, Signup } from "./connected";
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -919,9 +919,6 @@ function Lume() {
                 {book(b, true)}
                 {b.id.startsWith("demo-") &&
                   text("Catálogo externo · disponível no diário local", 12)}
-                {user && !b.id.startsWith("demo-") && (
-                  <Save {...{ b, c, text }} />
-                )}
               </View>
             ))}
           </>
@@ -975,7 +972,7 @@ function Lume() {
           );
         return (
           <>
-            {book(current)}
+            {text("Sobre " + current.title, 17, c.texto)}
             {title(
               draft.rating
                 ? String(draft.rating).replace(".", ",") + " de 5"
@@ -991,10 +988,28 @@ function Lume() {
               onChangeText={(body) => edit({ ...draft, body })}
               placeholder="O que você achou?"
               placeholderTextColor={c.suave}
-              style={[input, { minHeight: 124, textAlignVertical: "top" }]}
+              style={[input, { minHeight: 168, textAlignVertical: "top" }]}
             />
-            {text("A nota e a resenha ficam só neste aparelho.")}
-            {btn("Salvar no aparelho", () => {
+            <label
+              style={{
+                color: c.texto,
+                display: "flex",
+                gap: 10,
+                alignItems: "center",
+                minHeight: 40,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={!!draft.containsSpoilers}
+                onChange={(e) =>
+                  edit({ ...draft, containsSpoilers: e.target.checked })
+                }
+              />
+              Contém spoiler
+            </label>
+            {text("Esta resenha fica no seu diário local.", 13)}
+            {btn("Salvar resenha", () => {
               if (!draft.rating) return Alert.alert("Escolha uma nota.");
               if (
                 save({
@@ -1128,7 +1143,7 @@ function Lume() {
             </>
           ) : page !== "Acesso" ? (
             page === "Livro" ? null : (
-              title(page, 31)
+              title(page === "Resenha" && reviewId ? "Nova resenha" : page, 31)
             )
           ) : null}
           {content()}
@@ -1140,7 +1155,7 @@ function Lume() {
             </View>
           )}
         </ScrollView>
-        {tab && (
+        {(tab || page === "Livro") && (
           <View
             style={[
               panel,
@@ -1161,6 +1176,7 @@ function Lume() {
                 accessibilityState={{ selected: p === page }}
                 onPress={() => {
                   N("");
+                  if (p === "Biblioteca") j.resetShelf();
                   if (page === p) return;
                   if (p === "Resenha") selectReview("");
                   stackSet((history) => {

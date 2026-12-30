@@ -2,7 +2,12 @@ import { Portrait, Network, Editor } from "./social";
 import React, { useState, useEffect } from "react";
 import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
 import { request } from "./client";
-import { Library, Save } from "./connected";
+const codes = {
+  "Quero ler": "tbr",
+  Lendo: "reading",
+  Lido: "read",
+  Abandonado: "abandoned",
+};
 import { toggle, progress } from "./model";
 const labels = [
   "Quero ler",
@@ -43,7 +48,7 @@ export function useJournal({
     [data, setData] = useState(null),
     [error, err] = useState(""),
     [section, tab] = useState("Estante"),
-    [filter, F] = useState("Todos"),
+    [filter, F] = useState("Quero ler"),
     [name, N] = useState(""),
     [note, write] = useState(""),
     [num, number] = useState(""),
@@ -73,7 +78,7 @@ export function useJournal({
     pick(null);
     setData(null);
     tab("Estante");
-    F("Todos");
+    F("Quero ler");
     write("");
     N("");
     change({});
@@ -112,9 +117,90 @@ export function useJournal({
     N("");
     go("Livro");
   }
+  const [account, cache] = useState({}),
+    [loading, load] = useState(false),
+    [warning, warn] = useState(""),
+    [pending, wait] = useState(false);
+  const owner = React.useRef(user);
+  useEffect(() => {
+    owner.current = user;
+    cache({});
+    warn("");
+    load(false);
+    wait(false);
+    if (!user) return;
+    const ac = new AbortController(),
+      opts = { signal: ac.signal };
+    load(true);
+    const rows = Object.entries(codes).map(async ([label, code]) => {
+      const entries = await request(
+        "/users/" + encodeURIComponent(user.username) + "/shelf?status=" + code,
+        opts,
+      );
+      return (entries || []).map((e) => ({
+        status: label,
+        book: e.book?.title
+          ? { ...e.book, id: e.bookId || e.book.id }
+          : { id: e.bookId, title: "Carregando…", authors: [] },
+      }));
+    });
+    Promise.allSettled(rows).then(async (groups) => {
+      if (ac.signal.aborted) return;
+      if (groups.some((g) => g.status === "rejected"))
+        warn("Não foi possível atualizar toda a estante da conta.");
+      const entries = groups
+        .flatMap((g) => g.value || [])
+        .filter((e) => e.book.id);
+      cache(Object.fromEntries(entries.map((e) => [e.book.id, e])));
+      load(false);
+      const missing = entries.filter((e) => e.book.title === "Carregando…");
+      for (let i = 0; i < missing.length && !ac.signal.aborted; i += 4)
+        await Promise.all(
+          missing.slice(i, i + 4).map(async (e) => {
+            const id = e.book.id;
+            let book;
+            try {
+              const d = await request("/books/" + encodeURIComponent(id), opts);
+              book = { ...(d.book || d), id };
+            } catch {
+              book = { ...e.book, title: "Livro indisponível" };
+            }
+            if (!ac.signal.aborted)
+              cache((old) => ({ ...old, [id]: { ...old[id], book } }));
+          }),
+        );
+    });
+    return () => ac.abort();
+  }, [user]);
+  async function update(b, v) {
+    if (pending || loading || status(b) === v) return;
+    warn("");
+    if (user && codes[v] && !b.id.startsWith("demo-")) {
+      wait(true);
+      try {
+        await request("/shelf/", {
+          method: "PUT",
+          body: JSON.stringify({ bookId: b.id, status: codes[v] }),
+        });
+      } catch (e) {
+        if (owner.current === user) warn(e.message);
+        return;
+      } finally {
+        if (owner.current === user) wait(false);
+      }
+      if (owner.current !== user) return;
+      cache((old) => ({ ...old, [b.id]: { book: b, status: v } }));
+    }
+    move(b, v);
+  }
+  function resetShelf() {
+    tab("Estante");
+    F("Quero ler");
+  }
   const all = [
     ...new Map(
       [
+        ...Object.values(account).map((v) => v.book),
         ...Object.values(shelf).map((v) => v.book),
         ...s.read,
         ...(s.now ? [s.now] : []),
@@ -127,7 +213,9 @@ export function useJournal({
         ? "Relendo"
         : "Lendo"
       : shelf[b.id]?.status ||
-        (s.read.some((v) => v.id === b.id) ? "Lido" : "");
+        (s.read.some((v) => v.id === b.id)
+          ? "Lido"
+          : account[b.id]?.status || "");
   const eligible = all.filter((b) =>
     ["Lido", "Relendo", "Abandonado"].includes(status(b)),
   );
@@ -137,6 +225,7 @@ export function useJournal({
   ];
   function move(b, v) {
     if (v === status(b)) return;
+    if (filter !== "Todos") F(v);
     const active = v === "Lendo" || v === "Relendo",
       same = b.id === s.now?.id;
     const sh = { ...shelf, [b.id]: { book: b, status: v } },
@@ -520,23 +609,39 @@ export function useJournal({
             )}
           </section>
           {b.description && (
-            <details>
-              <summary>Sinopse</summary>
-              {b.description}
+            <details className="synopsis">
+              <summary>
+                {b.description.length > 145
+                  ? b.description.slice(0, 142) + "…"
+                  : b.description}
+              </summary>
+              {b.description.length > 145 && b.description.slice(142)}
             </details>
           )}
-          <h3>Minha leitura</h3>
-          <small>Status no diário</small>
-          {chips(labels, status(b), (v) => move(b, v))}
-          {s.now?.id === b.id && (
-            <button className="primary" onClick={() => go("Sessão de leitura")}>
-              Registrar leitura
-            </button>
-          )}
-          {user && !b.id.startsWith("demo-") && <Save {...{ b, c, text }} />}
+          <button
+            className="primary"
+            disabled={pending || loading}
+            onClick={() => {
+              if (status(b)) {
+                tab("Estante");
+                F(status(b));
+                stackSet((a) =>
+                  a[a.length - 2] === "Biblioteca"
+                    ? a.slice(0, -1)
+                    : [...a, "Biblioteca"],
+                );
+              } else update(b, "Quero ler");
+            }}
+          >
+            {pending || loading
+              ? "Aguarde…"
+              : status(b)
+                ? "✓ " + status(b) + " · Ver na estante"
+                : "+ Adicionar a Quero ler"}
+          </button>
+          {warning && <small role="alert">{warning}</small>}
           {eligible.some((x) => x.id === b.id) && (
             <button
-              className="primary"
               onClick={() => {
                 selectReview(b.id);
                 edit(s.reviews[b.id] || { rating: 0, body: "" });
@@ -546,39 +651,43 @@ export function useJournal({
               Escrever resenha
             </button>
           )}
-          <button
-            onClick={() => {
-              if (!fav && favorite.length >= 4)
-                return alert("Escolha até quatro favoritos.");
-              save({ favorite: toggle(favorite, b) });
-            }}
-          >
-            {fav ? "★ Remover dos favoritos" : "☆ Adicionar aos favoritos"}
-          </button>
           <details>
-            <summary>Adicionar a uma lista</summary>
-            <section>
-              {lists.map((l) => (
-                <button
-                  key={l.name}
-                  onClick={() =>
-                    save({
-                      lists: lists.map((x) =>
-                        x === l ? { ...x, items: toggle(x.items, b) } : x,
-                      ),
-                    })
-                  }
-                >
-                  {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
-                  {l.name}
-                </button>
-              ))}
-              {create(b)}
-            </section>
+            <summary>Favoritos, listas e anotações</summary>
+            <div className="grow">
+              <button
+                onClick={() => {
+                  if (!fav && favorite.length >= 4)
+                    return alert("Escolha até quatro favoritos.");
+                  save({ favorite: toggle(favorite, b) });
+                }}
+              >
+                {fav ? "★ Remover dos favoritos" : "☆ Adicionar aos favoritos"}
+              </button>
+              <details>
+                <summary>Adicionar a uma lista</summary>
+                <section>
+                  {lists.map((l) => (
+                    <button
+                      key={l.name}
+                      onClick={() =>
+                        save({
+                          lists: lists.map((x) =>
+                            x === l ? { ...x, items: toggle(x.items, b) } : x,
+                          ),
+                        })
+                      }
+                    >
+                      {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
+                      {l.name}
+                    </button>
+                  ))}
+                  {create(b)}
+                </section>
+              </details>
+              {noteBox(b)}
+            </div>
           </details>
-          {noteBox(b)}
-          <h3>Resenhas mais curtidas</h3>
-          {!reviews.length && <small>Nenhuma resenha disponível.</small>}
+          {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
           {reviews.map((r, i) => (
             <section key={i}>
               <strong>{r.user?.username || r.username || "Leitor"}</strong>
@@ -602,57 +711,74 @@ export function useJournal({
       );
       return wrap(
         <>
-          <div className="ends tabs">
-            {["Estante", "Listas", "Diário", "Anotações"].map((v) => (
+          <nav className="shelfTabs" aria-label="Biblioteca">
+            {["Estante", "Listas", "Anotações", "Diário"].map((v) => (
               <button
                 key={v}
                 aria-pressed={section === v}
-                onClick={() => tab(v)}
+                onClick={() => (v === "Estante" ? resetShelf() : tab(v))}
               >
-                {v}
+                {v === "Estante" ? "Quero ler" : v}
               </button>
             ))}
-          </div>
+          </nav>
           {section === "Estante" && (
             <>
               <label className="filter">
-                Status de leitura
-                <select value={filter} onChange={(e) => F(e.target.value)}>
-                  {["Todos", ...labels].map((v) => (
+                Estante
+                <select
+                  aria-label="Filtrar a estante"
+                  value={filter}
+                  onChange={(e) => F(e.target.value)}
+                >
+                  {[...labels, "Todos"].map((v) => (
                     <option key={v}>{v}</option>
                   ))}
                 </select>
               </label>
-              {user && !["Pausado", "Relendo"].includes(filter) && (
-                <Library
-                  {...{ user, book, text, title, c, btn, filter }}
-                  exclude={all.map((b) => b.id)}
-                />
+              {warning && <small role="alert">{warning}</small>}
+              {loading && <small>Atualizando estante…</small>}
+              <div className="booksGrid">
+                {filtered.map((b) => (
+                  <article key={b.id}>
+                    <button className="plain tile" onClick={() => open(b)}>
+                      <span>{cover(b, true)}</span>
+                      <strong>{b.title}</strong>
+                    </button>
+                    <select
+                      aria-label={"Status de " + b.title}
+                      value={status(b)}
+                      disabled={pending || loading || b.title === "Carregando…"}
+                      onChange={(e) => update(b, e.target.value)}
+                    >
+                      {labels.map((v) => (
+                        <option key={v}>{v}</option>
+                      ))}
+                    </select>
+                    {s.now?.id === b.id && (
+                      <button
+                        className="plain session"
+                        onClick={() => go("Sessão de leitura")}
+                      >
+                        Registrar leitura
+                      </button>
+                    )}
+                  </article>
+                ))}
+              </div>
+              {!loading && !filtered.length && (
+                <small>
+                  {filter === "Quero ler"
+                    ? "Adicione livros à sua lista pela busca."
+                    : "Nenhum livro com esse status."}
+                </small>
               )}
-              {filtered.map((b) => (
-                <div key={b.id}>
-                  <small>{status(b)}</small>
-                  {book(b)}
-                </div>
-              ))}
-              {!filtered.length &&
-                (!user || ["Pausado", "Relendo"].includes(filter)) && (
-                  <small>Nenhum livro aqui ainda.</small>
-                )}
-              <button className="primary" onClick={() => go("Busca")}>
-                Buscar livros
-              </button>
+              <button onClick={() => go("Busca")}>Buscar livros</button>
             </>
           )}
           {section === "Listas" && (
             <>
-              {[
-                {
-                  name: "Quero ler",
-                  items: all.filter((b) => status(b) === "Quero ler"),
-                },
-                ...lists,
-              ].map((l) => (
+              {lists.map((l) => (
                 <section key={l.name}>
                   <h3>
                     {l.name} · {l.items.length}
@@ -700,15 +826,19 @@ export function useJournal({
         bio.name || user?.displayName || user?.username || "Visitante";
       return wrap(
         <>
-          <section className="profile">
+          <section
+            className={"profile reader " + (bio.bannerUrl ? "" : "compact")}
+          >
             <Portrait data={bio} name={display} />
-            <h2>{display}</h2>
-            {user && <small>@{user.username}</small>}
-            <small>
-              {[s.profile, bio.place].filter(Boolean).join(" · ") ||
-                "Meu diário de leitura"}
-            </small>
-            {bio.description}
+            <div className="identity">
+              <h2>{display}</h2>
+              {user && <small>@{user.username}</small>}
+              <small>
+                {[s.profile, bio.place].filter(Boolean).join(" · ") ||
+                  "Meu diário de leitura"}
+              </small>
+              {bio.description}
+            </div>
             {user && (
               <Network
                 p={remote}
@@ -731,7 +861,51 @@ export function useJournal({
               Editar perfil
             </button>
           </section>
-          <section className="ends">
+          <h3>Estante em destaque</h3>
+          {favorite.length ? (
+            <div className="chips highlights">
+              {favorite.map((b) => (
+                <button
+                  className="plain"
+                  key={b.id}
+                  aria-label={b.title}
+                  onClick={() => open(b)}
+                >
+                  {cover(b)}
+                  <small>{b.title}</small>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <small>
+              Adicione até quatro favoritos na página de cada livro.
+            </small>
+          )}
+          <section>
+            <h3>Metas de leitura</h3>
+            <div className="ends">
+              <small>Meta anual de livros</small>
+              <strong>{s.year || "—"}</strong>
+            </div>
+            <div className="ends">
+              <small>Páginas por dia</small>
+              <strong>{s.pages || "—"}</strong>
+            </div>
+            <div className="ends">
+              <small>Concluídos neste ano</small>
+              <strong>
+                {
+                  events.filter(
+                    (e) =>
+                      (e.done || e.what === "Lido") &&
+                      new Date(e.time).getFullYear() ===
+                        new Date().getFullYear(),
+                  ).length
+                }
+              </strong>
+            </div>
+          </section>
+          <section className="ends metrics">
             {[
               [all.length, "Livros"],
               [events.reduce((n, e) => n + (e.delta || 0), 0), "Páginas"],
@@ -743,50 +917,17 @@ export function useJournal({
               </div>
             ))}
           </section>
-          <h3>Estante em destaque</h3>
-          {favorite.length ? (
-            <div className="chips">
-              {favorite.map((b) => (
-                <button
-                  className="plain"
-                  key={b.id}
-                  aria-label={b.title}
-                  onClick={() => open(b)}
-                >
-                  {cover(b)}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <small>
-              Adicione até quatro favoritos na página de cada livro.
-            </small>
-          )}
-          <h3>Metas de leitura</h3>
-          {habit()}
-          <small>
-            {
-              events.filter(
-                (e) =>
-                  (e.done || e.what === "Lido") &&
-                  new Date(e.time).getFullYear() === new Date().getFullYear(),
-              ).length
-            }{" "}
-            livros concluídos neste ano{s.year ? " · Meta de " + s.year : ""}
-          </small>
-          <button onClick={() => go("Configurações")}>Configurações</button>
           <h3>Atividade recente</h3>
           {events.length ? (
             events.slice(0, 3).map(event)
           ) : (
             <small>Registre uma leitura para começar.</small>
           )}
-          <small>Perfil, diário e metas locais.</small>
         </>,
       );
     }
   }
-  return { open, screens, eligible, log };
+  return { open, screens, eligible, log, resetShelf };
 }
 export function Rating({ rating, onChange }) {
   return (

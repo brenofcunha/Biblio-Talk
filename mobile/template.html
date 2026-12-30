@@ -41,4 +41,31 @@ body{margin:0;display:flex;flex-direction:column;align-items:center;justify-cont
 .journal .pick input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .journal .profile button{font-size:13px;padding:10px}
 .journal .profile button[aria-pressed=true]{background:var(--line)}
+
+.shelfTabs{display:grid;grid-template-columns:repeat(4,1fr);gap:5px}
+.journal .shelfTabs button{font-size:clamp(11px,3vw,14px);padding:0 3px;min-height:40px;background:transparent;border:1px solid var(--line);color:var(--green)}
+.journal .shelfTabs button[aria-pressed=true]{background:var(--green);color:var(--on);border-color:transparent}
+.booksGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 12px}
+.booksGrid article{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0}
+.journal .tile{display:grid;justify-items:center;width:100%;text-align:center;gap:8px}
+.tile>span{display:flex;justify-content:center;width:100%}
+.tile>span>*{max-width:100%;height:auto!important;aspect-ratio:2/3;box-shadow:0 4px 9px #0002}
+.tile strong{font:500 13px/1.3 system-ui;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:var(--ink)}
+.booksGrid select{margin-top:auto;color:var(--green);font:500 12px system-ui;border:none;border-radius:18px;background:var(--card);width:100%;padding:7px 2px;text-align:center}
+.journal .session{font-size:12px;text-align:center}
+.journal .synopsis{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:10px 14px}
+.journal .synopsis summary{font:14px/1.45 system-ui;color:var(--sub)}
+.journal .grow{display:flex;flex-direction:column}
+
+.journal .reader.compact{display:grid;grid-template-columns:74px 1fr;background:none;border:0;padding:0;align-items:center}
+.reader.compact>*{grid-column:1/-1}
+.reader.compact .initial{grid-column:1;grid-row:1;border:0}
+.reader.compact .identity{grid-column:2;grid-row:1}
+.reader.compact .banner{display:none}
+.identity{display:grid;gap:4px;font-size:14px}
+.identity h2{font-size:21px}
+.journal .metrics{padding:0;border:0;background:none;gap:8px}
+.metrics>div{flex:1;background:var(--card);border-radius:15px;padding:12px 0}
+.journal .highlights button{display:grid;gap:6px;width:23%;justify-items:center;text-align:center}
+.highlights small{max-width:100%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
 </style><div id="warn" hidden style="color:white">Armazenamento indisponível. Os dados duram só nesta sessão.</div><div id="app"></div><script>__SCRIPT__</script></html>
