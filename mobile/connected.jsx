@@ -29,6 +29,21 @@ function normalizeUsername(raw) {
     .replace(/^_+|_+$/g, "");
 }
 
+function extractToken(raw, queryKey) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const urlMatch = s.match(/https?:\/\/\S+/);
+  if (urlMatch) {
+    try {
+      const fromUrl = new URL(urlMatch[0]).searchParams.get(queryKey);
+      if (fromUrl) return fromUrl.trim();
+    } catch {}
+  }
+  const paramMatch = s.match(new RegExp(queryKey + "=([A-Za-z0-9_-]+)"));
+  if (paramMatch) return paramMatch[1].trim();
+  return s.replace(/\s+/g, "");
+}
+
 export function Signup({
   mode,
   Mode,
@@ -51,6 +66,7 @@ export function Signup({
     [isSuccessMsg, setIsSuccessMsg] = useState(false),
     [conflict, setConflict] = useState(false),
     [showCodeInput, setShowCodeInput] = useState(Boolean(initialToken)),
+    [copied, setCopied] = useState(false),
     [busy, B] = useState(false);
 
   useEffect(() => {
@@ -77,10 +93,43 @@ export function Signup({
 
   const signup = mode === "signup";
   const reset = mode === "reset";
-  const verify = mode === "verify";
   const cleanName = normalizeUsername(name);
   const nameChanged =
     Boolean(name.trim()) && cleanName && cleanName !== name.trim();
+
+  async function pasteCode(queryKey) {
+    try {
+      if (!navigator?.clipboard?.readText) {
+        M("Toque no campo abaixo e use Colar (Ctrl+V).");
+        setIsSuccessMsg(false);
+        return;
+      }
+      const clip = await navigator.clipboard.readText();
+      const extracted = extractToken(clip, queryKey);
+      if (!extracted) {
+        M("Nenhum código ou link encontrado na área de transferência.");
+        setIsSuccessMsg(false);
+        return;
+      }
+      C(extracted);
+      setShowCodeInput(true);
+      setIsSuccessMsg(true);
+      M("Código colado! Continue abaixo.");
+    } catch {
+      M("Permita acesso à área de transferência ou cole manualmente no campo abaixo.");
+      setIsSuccessMsg(false);
+    }
+  }
+
+  async function copyCode(queryKey) {
+    const token = extractToken(code, queryKey);
+    if (!token) return;
+    try {
+      await navigator?.clipboard?.writeText(token);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {}
+  }
 
   function openRecovery(targetMode) {
     setConflict(false);
@@ -102,20 +151,16 @@ export function Signup({
     setConflict(false);
     try {
       if (kind === "verify") {
-        let token = code.trim();
-        if (token.includes("://"))
-          token = new URL(token).searchParams.get("verifyToken") || "";
+        const token = extractToken(code, "verifyToken");
         if (!token)
-          throw Error("Cole o link de confirmação recebido por e-mail.");
+          throw Error("Cole o código ou o link de confirmação recebido por e-mail.");
         await send("/auth/email/verify", { token });
         Err("E-mail confirmado com sucesso! Agora entre com sua senha.");
         Mode("login");
         return;
       }
       if (kind === "reset") {
-        let token = code.trim();
-        if (token.includes("://"))
-          token = new URL(token).searchParams.get("resetToken") || "";
+        const token = extractToken(code, "resetToken");
         if (token) {
           if (pass.length < 8)
             throw Error("A nova senha precisa ter pelo menos 8 caracteres.");
@@ -137,7 +182,7 @@ export function Signup({
         setShowCodeInput(true);
         setIsSuccessMsg(true);
         M(
-          "Link enviado! Verifique sua caixa de entrada e o spam. Ao clicar no link do e-mail, a tela de nova senha abrirá automaticamente (ou cole o link abaixo).",
+          "Enviamos o link e o código de verificação para seu e-mail (confira também o spam). Você pode abrir o link direto ou usar o botão Colar código abaixo.",
         );
         return;
       }
@@ -146,7 +191,7 @@ export function Signup({
         await send("/auth/email/verify-request", { email: email.trim() });
         setIsSuccessMsg(true);
         M(
-          "Se esta conta ainda estiver aguardando confirmação, enviamos um novo link. Confira sua caixa de entrada e o spam.",
+          "Se esta conta ainda estiver aguardando confirmação, enviamos um novo código e link. Confira sua caixa de entrada e o spam.",
         );
         return;
       }
@@ -185,7 +230,7 @@ export function Signup({
       M(
         r?.emailSent === false
           ? "Conta criada, mas o envio falhou. Tente reenviar abaixo."
-          : "Conta criada! Abra o link enviado ao seu e-mail para ativar o acesso (ou cole o link abaixo).",
+          : "Conta criada! Abra o link enviado ao seu e-mail ou cole o código de verificação abaixo.",
       );
     } catch (e) {
       const errMsg = e?.message || "Tente novamente.";
@@ -233,6 +278,41 @@ export function Signup({
     </View>
   ) : null;
 
+  const codeActions = (queryKey) => (
+    <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => pasteCode(queryKey)}
+        style={{
+          paddingVertical: 8,
+          paddingHorizontal: 14,
+          borderRadius: 20,
+          borderWidth: 1,
+          borderColor: c.verde,
+          backgroundColor: c.card,
+        }}
+      >
+        {text("Colar código", 13, c.verde)}
+      </Pressable>
+      {!!code.trim() && (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => copyCode(queryKey)}
+          style={{
+            paddingVertical: 8,
+            paddingHorizontal: 14,
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: c.linha,
+            backgroundColor: c.card,
+          }}
+        >
+          {text(copied ? "Código copiado!" : "Copiar código", 13, c.texto)}
+        </Pressable>
+      )}
+    </View>
+  );
+
   return (
     <View style={{ gap: 16 }}>
       {title(signup ? "Crie sua conta" : "Recuperar conta", 28)}
@@ -243,8 +323,8 @@ export function Signup({
           : reset
             ? code.trim()
               ? "Escolha uma nova senha para voltar a acessar sua conta."
-              : "Esqueceu a senha ou já tem cadastro? Informe seu e-mail para receber o link de recuperação."
-            : "Criou a conta e ainda não ativou o e-mail? Reenvie o link abaixo ou cole o link recebido.",
+              : "Esqueceu a senha ou já tem cadastro? Informe seu e-mail para receber o link e o código de recuperação."
+            : "Criou a conta e ainda não ativou o e-mail? Reenvie abaixo ou cole o código recebido no e-mail.",
       )}
 
       {signup && (
@@ -294,13 +374,16 @@ export function Signup({
       ) : reset ? (
         <>
           {showCodeInput && (
-            <TextInput
-              style={input}
-              placeholder="Cole o link ou código de redefinição"
-              placeholderTextColor={c.suave}
-              value={code}
-              onChangeText={C}
-            />
+            <View style={{ gap: 8 }}>
+              <TextInput
+                style={input}
+                placeholder="Cole o código ou o link de redefinição"
+                placeholderTextColor={c.suave}
+                value={code}
+                onChangeText={C}
+              />
+              {codeActions("resetToken")}
+            </View>
           )}
           {!!code.trim() && (
             <>
@@ -327,14 +410,17 @@ export function Signup({
           )}
         </>
       ) : (
-        <TextInput
-          style={input}
-          placeholder="Link de confirmação recebido por e-mail"
-          placeholderTextColor={c.suave}
-          value={code}
-          onChangeText={C}
-          onSubmitEditing={() => act("verify")}
-        />
+        <View style={{ gap: 8 }}>
+          <TextInput
+            style={input}
+            placeholder="Cole o código ou o link de confirmação"
+            placeholderTextColor={c.suave}
+            value={code}
+            onChangeText={C}
+            onSubmitEditing={() => act("verify")}
+          />
+          {codeActions("verifyToken")}
+        </View>
       )}
 
       {!!msg && text(msg, 14, isSuccessMsg ? c.verde : c.texto)}

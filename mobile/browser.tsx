@@ -817,14 +817,30 @@ function Lume() {
                 )}
                 {/não confirmado|verific/i.test(error) &&
                   btn(
-                    "Ativar conta / reenviar confirmação",
-                    () => {
+                    "Enviar código de confirmação agora",
+                    async () => {
                       P("");
-                      Err("");
                       setAuthTokenParam("");
+                      if (email.trim()) {
+                        try {
+                          await request("/auth/email/verify-request", {
+                            method: "POST",
+                            body: JSON.stringify({ email: email.trim() }),
+                          });
+                          Err(
+                            "Novo código e link de confirmação enviados para " +
+                              email.trim() +
+                              ". Abra o link ou clique em Colar código abaixo.",
+                          );
+                        } catch {
+                          Err("");
+                        }
+                      } else {
+                        Err("");
+                      }
                       Mode("verify");
                     },
-                    true,
+                    false,
                   )}
                 {/incorret|inválid/i.test(error) &&
                   btn(
