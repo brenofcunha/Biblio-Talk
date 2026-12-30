@@ -49,11 +49,13 @@ export type Screen =
   | "Acesso"
   | "Aparência"
   | "Perfil de leitor"
+  | "Gêneros favoritos"
   | "Já lidos"
   | "Leitura atual"
   | "Metas"
   | "Início"
   | "Configurações"
+  | "Leitor"
   | "Busca"
   | "Biblioteca"
   | "Perfil"
@@ -70,6 +72,7 @@ export type State = {
   pages: number;
   year: number;
   position: number;
+  genres?: string[];
   done: boolean;
   reviews: Record<string, { rating: number; body: string }>;
 };

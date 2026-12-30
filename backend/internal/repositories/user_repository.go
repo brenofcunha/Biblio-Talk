@@ -221,7 +221,7 @@ func (r *UserRepository) UpdatePrivacy(ctx context.Context, userID string, setti
 	if err != nil {
 		return err
 	}
-	tag, err := r.DB.Exec(ctx, `UPDATE users SET privacy_settings=$2 WHERE id=$1`, userID, raw)
+	tag, err := r.DB.Exec(ctx, `UPDATE users SET privacy_settings=$2, is_public=($2::jsonb->>'profile'='public') WHERE id=$1`, userID, raw)
 	if err != nil {
 		return err
 	}
@@ -265,7 +265,7 @@ func (r *UserRepository) UpdateFavorites(ctx context.Context, userID string, boo
 	}
 	tag, err := tx.Exec(ctx, `
 		UPDATE users
-		SET top_4_book_ids=ARRAY(SELECT unnest($2::text[])::uuid)
+		SET pinned_book_ids=ARRAY(SELECT unnest($2::text[])::uuid), top_4_book_ids=ARRAY(SELECT unnest($2::text[])::uuid)
 		WHERE id=$1
 	`, userID, bookIDs)
 	if err != nil {
@@ -285,7 +285,7 @@ func (r *UserRepository) ListPublicFavorites(ctx context.Context, username strin
 		CROSS JOIN LATERAL unnest(u.top_4_book_ids) WITH ORDINALITY AS favorite(book_id, position)
 		JOIN books b ON b.id=favorite.book_id
 		WHERE lower(u.username)=lower($1)
-		  AND COALESCE(u.privacy_settings->>'favorites', 'private')='public'
+		  AND u.is_public AND COALESCE(u.privacy_settings->>'favorites', 'private')='public'
 		ORDER BY favorite.position
 	`, username)
 	if err != nil {
@@ -441,18 +441,34 @@ func defaultPrivacySettings() models.PrivacySettings {
 	}
 }
 
-func (r *UserRepository) Follow(ctx context.Context, followerID, followingID string) (bool, error) {
-	var created bool
-	err := r.DB.QueryRow(ctx, `
-		INSERT INTO social (follower_id, following_id)
-		VALUES ($1,$2)
-		ON CONFLICT DO NOTHING
-		RETURNING true
-	`, followerID, followingID).Scan(&created)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return created, err
+var ErrFollowPending = errors.New("solicitação pendente")
+
+func (r *UserRepository) HasPending(ctx context.Context, viewer, target string) (bool,error) {
+ var pending bool
+ err:=r.DB.QueryRow(ctx,"SELECT EXISTS(SELECT 1 FROM lume_follow_requests WHERE requester_id=$1 AND recipient_id=$2)",viewer,target).Scan(&pending)
+ return pending,err
+}
+
+func (r *UserRepository) Follow(ctx context.Context, followerID, followingID string) (bool,error) {
+ tx,err:=r.DB.Begin(ctx)
+ if err!=nil{return false,err}
+ defer tx.Rollback(ctx)
+ var public,existing bool
+ err=tx.QueryRow(ctx,"SELECT is_public FROM users WHERE id=$1 FOR UPDATE",followingID).Scan(&public)
+ if err!=nil{return false,err}
+ err=tx.QueryRow(ctx,"SELECT EXISTS(SELECT 1 FROM social WHERE follower_id=$1 AND following_id=$2)",followerID,followingID).Scan(&existing)
+ if err!=nil||existing{return false,err}
+ if !public{
+  _,err=tx.Exec(ctx,"INSERT INTO lume_follow_requests(requester_id,recipient_id) VALUES($1,$2) ON CONFLICT DO NOTHING",followerID,followingID)
+  if err!=nil{return false,err}
+  if err=tx.Commit(ctx);err!=nil{return false,err}
+  return false,ErrFollowPending
+ }
+ _,err=tx.Exec(ctx,"DELETE FROM lume_follow_requests WHERE requester_id=$1 AND recipient_id=$2",followerID,followingID)
+ if err!=nil{return false,err}
+ tag,err:=tx.Exec(ctx,"INSERT INTO social(follower_id,following_id) VALUES($1,$2) ON CONFLICT DO NOTHING",followerID,followingID)
+ if err!=nil{return false,err}
+ return tag.RowsAffected()>0,tx.Commit(ctx)
 }
 
 func (r *UserRepository) Unfollow(ctx context.Context, followerID, followingID string) (bool, error) {
@@ -739,7 +755,7 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 			$2 = ''
 			OR u.username ILIKE $3
 			OR COALESCE(u.display_name, '') ILIKE $3
-			OR COALESCE(u.location, '') ILIKE $3
+			OR (u.is_public AND COALESCE(u.location, '') ILIKE $3)
 		  )
 		ORDER BY
 			CASE WHEN $2 <> '' AND lower(u.username) = lower($2) THEN 0 ELSE 1 END,
@@ -762,6 +778,7 @@ func (r *UserRepository) SearchUsers(ctx context.Context, viewerID, query string
 		if err := rows.Scan(&id, &username, &displayName, &bio, &avatarURL, &accentColor, &location, &isPublic, &booksRead, &followers, &isFollowing); err != nil {
 			return nil, err
 		}
+		if !isPublic && !isFollowing { bio=nil; location=nil; booksRead=0 }
 		out = append(out, map[string]interface{}{
 			"id":             id,
 			"username":       username,

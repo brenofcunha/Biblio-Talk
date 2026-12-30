@@ -46,6 +46,8 @@ function extractToken(raw, queryKey) {
 }
 
 export function Signup({
+  personalize,
+  registration,
   mode,
   Mode,
   email,
@@ -232,7 +234,7 @@ export function Signup({
       });
       P("");
       PC("");
-      Mode("verify");
+      personalize(cleanName, r?.emailSent !== false);
       setIsSuccessMsg(r?.emailSent !== false);
       M(
         r?.emailSent === false
@@ -365,7 +367,7 @@ export function Signup({
       {recoveryTabs}
       {text(
         signup
-          ? "A conta será criada no servidor do Lume."
+          ? "Após confirmar o e-mail e entrar, você personaliza o Lume."
           : reset
             ? code.trim()
               ? "Escolha uma nova senha para voltar a acessar sua conta."
@@ -538,13 +540,22 @@ export function Signup({
     </View>
   );
 }
-export function Actions({ user, post, c, text, btn, input, enter }) {
+export function Actions({
+  revealSpoilers,
+  user,
+  post,
+  c,
+  text,
+  btn,
+  input,
+  enter,
+}) {
   const note = post.source === "note",
     path = "/" + (note ? "notes" : "logs") + "/" + post.id;
   const key = "lume.like." + user?.id + path;
   const [liked, L] = useState(() => {
     try {
-      return localStorage.getItem(key) === "1";
+      return window.deviceStore.getItem(key) === "1";
     } catch {
       return false;
     }
@@ -568,7 +579,7 @@ export function Actions({ user, post, c, text, btn, input, enter }) {
         L(!liked);
         K(Math.max(0, count + (liked ? -1 : 1)));
         try {
-          localStorage.setItem(key, liked ? "0" : "1");
+          window.deviceStore.setItem(key, liked ? "0" : "1");
         } catch {}
         return;
       }
@@ -650,7 +661,7 @@ export function Actions({ user, post, c, text, btn, input, enter }) {
                 13,
                 c.verde,
               )}
-              {v.hasSpoiler ? (
+              {v.hasSpoiler && !revealSpoilers ? (
                 <Pressable
                   onPress={() =>
                     A(

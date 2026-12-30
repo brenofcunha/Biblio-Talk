@@ -36,6 +36,8 @@ window.fetch = (path, { method = "GET", headers, body, signal } = {}) =>
     post({ path, id, method, body, token: headers?.["X-Lume-Session"] });
   });
 window.lumeBack = () => {
+  const crop = document.querySelector("dialog.cropDialog[open]");
+  if (crop) { crop.requestClose ? crop.requestClose() : crop.dispatchEvent(new Event("cancel")); return; }
   const b = document.querySelector('[aria-label="Voltar"]');
   if (b) b.click();
   else post({ exit: true });

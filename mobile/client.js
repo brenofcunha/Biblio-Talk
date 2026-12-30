@@ -72,11 +72,16 @@ export async function request(path, opts = {}, retried = false) {
   }).catch(() => {
     throw Error("Sem conexão. Tente novamente.");
   });
+  // The preview backend may predate the personalization migration.
+  if (path === "/users/me/personalization" && r.status === 404) {
+    if (opts.method === "PUT") return false;
+    return {offlineSetup:true};
+  }
   const isAuthPath =
     path === "/auth/login" ||
     path === "/auth/register" ||
     path === "/auth/refresh";
-  if (r.status === 401 && active && !isAuthPath && !retried) {
+  if (path !== "/auth/password" && r.status === 401 && active && !isAuthPath && !retried) {
     const refreshed = await tryRefresh();
     if (refreshed) {
       return request(path, opts, true);
@@ -97,7 +102,7 @@ export async function request(path, opts = {}, retried = false) {
       j = (await r.json()) || { success: false };
     }
   }
-  if (r.status === 401 && active && active === token && !isAuthPath) {
+  if (path !== "/auth/password" && r.status === 401 && active && active === token && !isAuthPath) {
     token = "";
     setSessionHint(false);
     window.dispatchEvent(new Event("expired"));
@@ -108,11 +113,11 @@ export async function request(path, opts = {}, retried = false) {
     const base = j?.message?.trim();
     const message =
       r.status === 401
-        ? "E-mail ou senha incorretos."
+        ? path === "/auth/password" ? "Senha atual incorreta." : "E-mail ou senha incorretos."
         : detail && base && detail !== base
           ? `${base}: ${detail}`
           : detail || base || "Tente novamente.";
-    throw Error(message);
+    throw Object.assign(Error(message),{status:r.status});
   }
   return j.data;
 }
