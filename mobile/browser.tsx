@@ -66,7 +66,14 @@ import {
   type Screen,
   type Book,
 } from "./model";
-import { search, server, request, login, logout } from "./client";
+import {
+  search,
+  server,
+  request,
+  login,
+  logout,
+  restoreSession,
+} from "./client";
 import colors from "./tokens.json";
 
 let key = "lume.web.v1.guest";
@@ -166,6 +173,63 @@ function Lume() {
     return () => window.removeEventListener("expired", expired);
   }, []);
   const [mode, Mode] = useState("login");
+  const [authTokenParam, setAuthTokenParam] = useState("");
+  useEffect(() => {
+    let alive = true;
+    const params =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const verifyToken = params?.get("verifyToken")?.trim();
+    const resetToken = params?.get("resetToken")?.trim();
+    if (verifyToken || resetToken) {
+      try {
+        window.history.replaceState({}, "", window.location.pathname || "/");
+      } catch {}
+    }
+    if (verifyToken) {
+      B(true);
+      Err("Confirmando seu e-mail…");
+      request("/auth/email/verify", {
+        method: "POST",
+        body: JSON.stringify({ token: verifyToken }),
+      })
+        .then(() => {
+          if (!alive) return;
+          Mode("login");
+          Err("E-mail confirmado com sucesso! Agora entre com sua senha.");
+        })
+        .catch((e) => {
+          if (!alive) return;
+          Mode("verify");
+          Err(
+            e?.message ||
+              "Link de confirmação inválido ou expirado. Solicite um novo link abaixo.",
+          );
+        })
+        .finally(() => {
+          if (alive) B(false);
+        });
+      return () => {
+        alive = false;
+      };
+    }
+    if (resetToken) {
+      setAuthTokenParam(resetToken);
+      Mode("reset");
+      return () => {
+        alive = false;
+      };
+    }
+    restoreSession().then((u) => {
+      if (!alive || !u) return;
+      session(u);
+      stackSet(["Início"]);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
   const [font] = useFonts({ Fraunces_600SemiBold });
   const [s, set] = useState(restore);
   const [current, selectReview] = useState<Book | null>(null);
@@ -710,13 +774,14 @@ function Lume() {
           return (
             <Signup
               {...{ c, mode, Mode, email, E, title, text, btn, input, Err }}
+              initialToken={authTokenParam}
             />
           );
         return (
-          <View style={{ flex: 1, justifyContent: "center", gap: 22 }}>
+          <View style={{ flex: 1, justifyContent: "center", gap: 20 }}>
             {title("Entre para continuar lendo", 28)}
             {text(
-              "Use sua conta do Biblio-Talk ou explore o catálogo como visitante.",
+              "Use sua conta do Lume ou explore o catálogo como visitante.",
             )}
             <TextInput
               style={input}
@@ -738,7 +803,16 @@ function Lume() {
               placeholder="Senha"
               placeholderTextColor={c.suave}
             />
-            {!!error && text(error, 14, dark ? "#ffbba9" : "#9a301b")}
+            {!!error &&
+              text(
+                error,
+                14,
+                /confirmado|redefinida|sucesso/i.test(error)
+                  ? c.verde
+                  : dark
+                    ? "#ffbba9"
+                    : "#9a301b",
+              )}
             {btn(busy ? "Entrando…" : "Entrar", enter)}
             {!busy &&
               btn(
@@ -746,20 +820,34 @@ function Lume() {
                 () => {
                   P("");
                   Err("");
+                  setAuthTokenParam("");
                   Mode("signup");
                 },
                 true,
               )}
             {!busy && (
-              <Pressable
-                onPress={() => {
-                  P("");
-                  Err("");
-                  Mode("verify");
-                }}
-              >
-                {text("Confirmar e-mail ou reenviar link", 14, c.verde)}
-              </Pressable>
+              <View style={{ gap: 10 }}>
+                <Pressable
+                  onPress={() => {
+                    P("");
+                    Err("");
+                    setAuthTokenParam("");
+                    Mode("reset");
+                  }}
+                >
+                  {text("Esqueci minha senha", 14, c.verde)}
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    P("");
+                    Err("");
+                    setAuthTokenParam("");
+                    Mode("verify");
+                  }}
+                >
+                  {text("Confirmar e-mail ou reenviar link", 14, c.verde)}
+                </Pressable>
+              </View>
             )}
             {!busy &&
               btn(

@@ -16,6 +16,7 @@ window.lumeReply = ({ id, status, data }) => {
     ok: status >= 200 && status < 300,
     status,
     json: async () => data,
+    text: async () => (data == null ? "" : JSON.stringify(data)),
   });
   pending.delete(id);
 };

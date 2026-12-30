@@ -1,6 +1,37 @@
 export const server = "/api/v1";
 let token = "";
-export async function request(path, opts = {}) {
+let refreshInFlight = null;
+
+async function tryRefresh() {
+  if (typeof window !== "undefined" && "ReactNativeWebView" in window)
+    return null;
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    try {
+      const r = await fetch(server + "/auth/refresh", {
+        method: "POST",
+        headers: { "X-Lume": "1", "Content-Type": "application/json" },
+        credentials: "same-origin",
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      if (!j?.success || !j.data?.token || !j.data?.user?.id) return null;
+      token = j.data.token;
+      return j.data.user;
+    } catch {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+  return refreshInFlight;
+}
+
+export async function restoreSession() {
+  return tryRefresh();
+}
+
+export async function request(path, opts = {}, retried = false) {
   const headers = {
     "X-Lume": "1",
     ...(opts.body ? { "Content-Type": "application/json" } : {}),
@@ -14,20 +45,50 @@ export async function request(path, opts = {}) {
   }).catch(() => {
     throw Error("Sem conexão. Tente novamente.");
   });
-  const j = r.status === 204 ? { success: true } : await r.json();
-  if (r.status === 401 && active && active === token) {
+  const isAuthPath =
+    path === "/auth/login" ||
+    path === "/auth/register" ||
+    path === "/auth/refresh";
+  if (r.status === 401 && active && !isAuthPath && !retried) {
+    const refreshed = await tryRefresh();
+    if (refreshed) {
+      return request(path, opts, true);
+    }
+  }
+  let j = { success: r.status === 204 };
+  if (r.status !== 204) {
+    if (typeof r.text === "function") {
+      const text = await r.text();
+      if (text) {
+        try {
+          j = JSON.parse(text);
+        } catch {
+          j = { success: false, message: "Resposta inesperada do servidor." };
+        }
+      }
+    } else if (typeof r.json === "function") {
+      j = (await r.json()) || { success: false };
+    }
+  }
+  if (r.status === 401 && active && active === token && !isAuthPath) {
     token = "";
     window.dispatchEvent(new Event("expired"));
     throw Error("Sessão expirada. Entre novamente.");
   }
-  if (!r.ok || !j.success)
-    throw Error(
+  if (!r.ok || !j.success) {
+    const detail = j?.error?.details?.trim();
+    const base = j?.message?.trim();
+    const message =
       r.status === 401
         ? "E-mail ou senha incorretos."
-        : j.message || "Tente novamente.",
-    );
+        : detail && base && detail !== base
+          ? `${base}: ${detail}`
+          : detail || base || "Tente novamente.";
+    throw Error(message);
+  }
   return j.data;
 }
+
 export async function login(email, password) {
   const d = await request("/auth/login", {
     method: "POST",
@@ -37,6 +98,7 @@ export async function login(email, password) {
   token = d.token;
   return d.user;
 }
+
 export async function logout() {
   const pending = request("/auth/logout", { method: "POST" });
   token = "";
@@ -44,6 +106,7 @@ export async function logout() {
     await pending;
   } catch {}
 }
+
 export async function search(q, signal) {
   return (
     (await request(

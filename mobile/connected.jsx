@@ -16,6 +16,19 @@ const row = {
   gap: 10,
   flexWrap: "wrap",
 };
+function normalizeUsername(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/^@+/, "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[\s.-]+/g, "_")
+    .replace(/[^a-z0-9_]/g, "")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
+
 export function Signup({
   mode,
   Mode,
@@ -27,13 +40,24 @@ export function Signup({
   input,
   Err,
   c,
+  initialToken = "",
 }) {
   const [name, N] = useState(""),
     [pass, P] = useState(""),
-    [code, C] = useState(""),
+    [code, C] = useState(initialToken),
     [msg, M] = useState(""),
     [busy, B] = useState(false);
+
+  useEffect(() => {
+    if (initialToken) C(initialToken);
+  }, [initialToken]);
+
   const signup = mode === "signup";
+  const reset = mode === "reset";
+  const cleanName = normalizeUsername(name);
+  const nameChanged =
+    Boolean(name.trim()) && cleanName && cleanName !== name.trim();
+
   async function act(kind) {
     if (busy) return;
     B(true);
@@ -42,12 +66,34 @@ export function Signup({
       if (kind === "verify") {
         let token = code.trim();
         if (token.includes("://"))
-          token = new URL(token).searchParams.get("verifyToken");
+          token = new URL(token).searchParams.get("verifyToken") || "";
         if (!token)
           throw Error("Cole o link de confirmação recebido por e-mail.");
         await send("/auth/email/verify", { token });
-        Err("E-mail confirmado. Entre com sua senha.");
+        Err("E-mail confirmado com sucesso! Agora entre com sua senha.");
         Mode("login");
+        return;
+      }
+      if (kind === "reset") {
+        let token = code.trim();
+        if (token.includes("://"))
+          token = new URL(token).searchParams.get("resetToken") || "";
+        if (token) {
+          if (pass.length < 8)
+            throw Error("A nova senha precisa ter pelo menos 8 caracteres.");
+          await send("/auth/password/reset-confirm", {
+            token,
+            password: pass,
+          });
+          P("");
+          C("");
+          Err("Senha redefinida com sucesso! Entre com a nova senha.");
+          Mode("login");
+          return;
+        }
+        if (!email.trim()) throw Error("Informe o e-mail da sua conta.");
+        await send("/auth/password/reset-request", { email: email.trim() });
+        M("Se o e-mail estiver cadastrado, enviamos o link de redefinição. Confira sua caixa de entrada e o spam.");
         return;
       }
       if (!email.trim()) throw Error("Informe o e-mail.");
@@ -57,8 +103,16 @@ export function Signup({
         return;
       }
       if (!name.trim() || !pass) throw Error("Preencha usuário e senha.");
+      if (!/^[a-z0-9_]{3,30}$/.test(cleanName)) {
+        throw Error(
+          "Use de 3 a 30 caracteres no nome de usuário (apenas letras sem acento, números opcionais ou _).",
+        );
+      }
+      if (pass.length < 8) {
+        throw Error("A senha precisa ter pelo menos 8 caracteres.");
+      }
       const r = await send("/auth/register", {
-        username: name.trim(),
+        username: cleanName,
         email: email.trim(),
         password: pass,
       });
@@ -67,7 +121,7 @@ export function Signup({
       M(
         r?.emailSent === false
           ? "Conta criada, mas o envio falhou. Tente reenviar."
-          : "Conta criada. Confira seu e-mail para ativar o acesso.",
+          : "Conta criada! Abra o link enviado ao seu e-mail para ativar o acesso (ou cole o link abaixo).",
       );
     } catch (e) {
       M(e.message);
@@ -75,45 +129,98 @@ export function Signup({
       B(false);
     }
   }
+
   return (
     <View style={{ gap: 16 }}>
-      {title(signup ? "Crie sua conta" : "Confirme seu e-mail", 28)}
+      {title(
+        signup
+          ? "Crie sua conta"
+          : reset
+            ? "Redefinir senha"
+            : "Confirme seu e-mail",
+        28,
+      )}
       {text(
         signup
-          ? "A conta será criada no servidor do Biblio-Talk."
-          : "Abra o link do e-mail. Se ele não abrir, cole o link completo abaixo.",
+          ? "A conta será criada no servidor do Lume."
+          : reset
+            ? code.trim()
+              ? "Defina sua nova senha abaixo."
+              : "Informe seu e-mail para receber o link de recuperação, ou cole o link recebido abaixo."
+            : "Abra o link do e-mail para confirmar automaticamente. Se preferir, cole o link completo abaixo.",
       )}
       {signup && (
+        <View style={{ gap: 6 }}>
+          <TextInput
+            style={input}
+            placeholder="Nome de usuário (ex.: breno ou maria_leitora)"
+            placeholderTextColor={c.suave}
+            autoCapitalize="none"
+            autoCorrect={false}
+            value={name}
+            onChangeText={N}
+          />
+          {text(
+            nameChanged
+              ? `Será salvo como @${cleanName} (números não são obrigatórios).`
+              : "3 a 30 caracteres: letras sem acento, números (opcional) ou _.",
+            13,
+            nameChanged ? c.verde : c.suave,
+          )}
+        </View>
+      )}
+      {(!reset || !code.trim()) && (
         <TextInput
           style={input}
-          placeholder="Nome de usuário"
+          placeholder="E-mail"
+          placeholderTextColor={c.suave}
           autoCapitalize="none"
-          value={name}
-          onChangeText={N}
+          keyboardType="email-address"
+          value={email}
+          onChangeText={E}
         />
       )}
-      <TextInput
-        style={input}
-        placeholder="E-mail"
-        keyboardType="email-address"
-        value={email}
-        onChangeText={E}
-      />
       {signup ? (
         <TextInput
           style={input}
-          placeholder="Senha"
+          placeholder="Senha (mínimo 8 caracteres)"
+          placeholderTextColor={c.suave}
           secureTextEntry
           autoComplete="new-password"
           value={pass}
           onChangeText={P}
+          onSubmitEditing={() => act("signup")}
         />
+      ) : reset ? (
+        <>
+          <TextInput
+            style={input}
+            placeholder="Link ou código de redefinição (opcional)"
+            placeholderTextColor={c.suave}
+            value={code}
+            onChangeText={C}
+          />
+          {!!code.trim() && (
+            <TextInput
+              style={input}
+              placeholder="Nova senha (mínimo 8 caracteres)"
+              placeholderTextColor={c.suave}
+              secureTextEntry
+              autoComplete="new-password"
+              value={pass}
+              onChangeText={P}
+              onSubmitEditing={() => act("reset")}
+            />
+          )}
+        </>
       ) : (
         <TextInput
           style={input}
           placeholder="Link de confirmação"
+          placeholderTextColor={c.suave}
           value={code}
           onChangeText={C}
+          onSubmitEditing={() => act("verify")}
         />
       )}
       {!!msg && text(msg, 15, c.texto)}
@@ -121,8 +228,17 @@ export function Signup({
         text("Aguarde…")
       ) : (
         <>
-          {btn(signup ? "Cadastrar" : "Confirmar e-mail", () => act(mode))}
-          {!signup && btn("Reenviar link", () => act("resend"), true)}
+          {btn(
+            signup
+              ? "Cadastrar"
+              : reset
+                ? code.trim()
+                  ? "Salvar nova senha"
+                  : "Enviar link de recuperação"
+                : "Confirmar e-mail",
+            () => act(mode),
+          )}
+          {!signup && !reset && btn("Reenviar link", () => act("resend"), true)}
           {btn("Voltar ao login", () => Mode("login"), true)}
         </>
       )}
