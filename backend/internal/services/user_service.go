@@ -583,6 +583,11 @@ func userProfileData(user *models.User, includeEmail bool) map[string]interface{
 	}
 	if includeEmail {
 		data["email"] = user.Email
+		role := user.Role
+		if strings.TrimSpace(role) == "" {
+			role = "user"
+		}
+		data["role"] = role
 	}
 	return data
 }

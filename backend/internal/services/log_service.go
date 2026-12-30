@@ -3,8 +3,11 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"lume_api/internal/async"
@@ -183,6 +186,14 @@ func (s *LogService) Comments(ctx context.Context, logID string) ([]models.Comme
 		return nil, err
 	}
 	return s.logs.ListComments(ctx, logID)
+}
+
+func (s *LogService) ModerateDeleteComment(ctx context.Context, commentID, adminID string, reason *string) error {
+	if _, err := uuid.Parse(strings.TrimSpace(commentID)); err != nil {
+		return fmt.Errorf("%w: identificador de comentário inválido", ErrInvalidBugReport)
+	}
+	cleanReason := sanitizeMetadataString(reason, 500)
+	return s.logs.SoftDeleteComment(ctx, strings.TrimSpace(commentID), adminID, cleanReason)
 }
 
 func (s *LogService) UserLogs(ctx context.Context, username string, limit int) ([]map[string]interface{}, error) {

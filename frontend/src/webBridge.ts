@@ -49,7 +49,11 @@ const nativeFetch = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
 
-  if (!urlStr.startsWith("/api/v1/")) {
+  if (
+    !urlStr.startsWith("/api/v1/") &&
+    urlStr !== "/api/bugs" &&
+    !urlStr.startsWith("/api/admin/")
+  ) {
     return nativeFetch(input, init);
   }
 

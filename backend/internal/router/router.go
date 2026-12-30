@@ -177,5 +177,24 @@ func Build(cfg config.Config, h *handlers.Handler, logger *slog.Logger) *fiber.A
 	bugReports.Post("/:id/screenshot", h.UploadBugReportScreenshot)
 	bugReports.Delete("/:id", h.DeleteMyBugReport)
 
+	authOptional := middleware.AuthOptional(cfg.JWTSecret, h.Auth.ValidateSession)
+	bugLimiter := middleware.BugReportRateLimiter()
+	adminRequired := middleware.RequireAdmin(h.Auth.GetUserRole)
+
+	// MVP bug reporting & admin moderation routes under /api/v1 (used by Lume web/mobile clients)
+	v1.Post("/bugs", authOptional, bugLimiter, h.CreateBug)
+	v1Admin := v1.Group("/admin", authRequired, adminRequired)
+	v1Admin.Get("/bugs", h.AdminListBugs)
+	v1Admin.Patch("/bugs/:id", h.AdminUpdateBugStatus)
+	v1Admin.Delete("/comments/:id", h.AdminDeleteComment)
+
+	// Direct /api aliases matching contract paths (/api/bugs, /api/admin/*)
+	api := app.Group("/api")
+	api.Post("/bugs", authOptional, bugLimiter, h.CreateBug)
+	apiAdmin := api.Group("/admin", authRequired, adminRequired)
+	apiAdmin.Get("/bugs", h.AdminListBugs)
+	apiAdmin.Patch("/bugs/:id", h.AdminUpdateBugStatus)
+	apiAdmin.Delete("/comments/:id", h.AdminDeleteComment)
+
 	return app
 }

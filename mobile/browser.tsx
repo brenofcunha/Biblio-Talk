@@ -4,6 +4,8 @@ import { discover } from "./client";
 import { Follow } from "./social";
 import { useJournal, Rating } from "./journal";
 import { Actions, Signup } from "./connected";
+import { BugReportModal, ToastBanner } from "./bugReport";
+import { AdminPanel } from "./admin";
 import React, { useEffect, useRef, useState } from "react";
 import {
   View,
@@ -59,6 +61,8 @@ import {
   Eye,
   EyeOff,
   X,
+  Bug,
+  Shield,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -240,6 +244,16 @@ function Lume() {
   }, []);
   const [mode, Mode] = useState("login");
   const [authTokenParam, setAuthTokenParam] = useState("");
+  const [bugModalOpen, setBugModalOpen] = useState(false);
+  const [toast, setToast] = useState<{ text: string; kind?: string } | null>(
+    null,
+  );
+  const [authChecked, setAuthChecked] = useState(false);
+  const notify = (text: string, kind = "success") => setToast({ text, kind });
+  const isAdminPath = () =>
+    typeof window !== "undefined" &&
+    (window.location.pathname === "/admin" ||
+      window.location.pathname.startsWith("/admin/"));
   useEffect(() => {
     let alive = true;
     const params =
@@ -248,12 +262,14 @@ function Lume() {
         : null;
     const verifyToken = params?.get("verifyToken")?.trim();
     const resetToken = params?.get("resetToken")?.trim();
+    const requestedAdmin = isAdminPath();
     if (verifyToken || resetToken) {
       try {
         window.history.replaceState({}, "", window.location.pathname || "/");
       } catch {}
     }
     if (verifyToken) {
+      setAuthChecked(true);
       B(true);
       Err("Confirmando seu e-mail…");
       request("/auth/email/verify", {
@@ -281,21 +297,47 @@ function Lume() {
       };
     }
     if (resetToken) {
+      setAuthChecked(true);
       setAuthTokenParam(resetToken);
       Mode("reset");
       return () => {
         alive = false;
       };
     }
-    restoreSession().then(async (u) => {
-      if (!alive || !u) return;
-      try {
-        const remote = await request("/users/me/personalization");
-        if (alive) stackSet([session(u, remote) ? "Aparência" : "Início"]);
-      } catch (e) {
-        if (alive) Err(e.message);
-      }
-    });
+    restoreSession()
+      .then(async (u) => {
+        if (!alive) return;
+        if (!u) {
+          if (requestedAdmin) {
+            try {
+              window.history.replaceState({}, "", "/");
+            } catch {}
+          }
+          return;
+        }
+        try {
+          const remote = await request("/users/me/personalization");
+          if (!alive) return;
+          const needsOnboarding = session(u, remote);
+          if (requestedAdmin) {
+            if (u.role === "admin") {
+              stackSet(["Início", "Painel Admin"]);
+            } else {
+              try {
+                window.history.replaceState({}, "", "/");
+              } catch {}
+              stackSet([needsOnboarding ? "Aparência" : "Início"]);
+            }
+          } else {
+            stackSet([needsOnboarding ? "Aparência" : "Início"]);
+          }
+        } catch (e) {
+          if (alive) Err(e.message);
+        }
+      })
+      .finally(() => {
+        if (alive) setAuthChecked(true);
+      });
     return () => {
       alive = false;
     };
@@ -308,6 +350,54 @@ function Lume() {
   const [draft, edit] = useState({ rating: 0, body: "" });
   const [stack, stackSet] = useState<Screen[]>(["Acesso"]);
   const page = stack[stack.length - 1];
+  useEffect(() => {
+    if (!authChecked || typeof window === "undefined") return;
+    if (page === "Painel Admin") {
+      if (user?.role !== "admin") {
+        try {
+          window.history.replaceState({}, "", "/");
+        } catch {}
+        stackSet([user ? "Início" : "Acesso"]);
+        return;
+      }
+      if (!isAdminPath()) {
+        try {
+          window.history.pushState({ screen: "Painel Admin" }, "", "/admin");
+        } catch {}
+      }
+    } else if (isAdminPath()) {
+      try {
+        window.history.replaceState({}, "", "/");
+      } catch {}
+    }
+  }, [page, user, authChecked]);
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onPopState = () => {
+      if (isAdminPath()) {
+        if (user?.role === "admin") {
+          stackSet((a) =>
+            a[a.length - 1] === "Painel Admin" ? a : [...a, "Painel Admin"],
+          );
+        } else {
+          try {
+            window.history.replaceState({}, "", "/");
+          } catch {}
+          stackSet([user ? "Início" : "Acesso"]);
+        }
+      } else {
+        stackSet((a) =>
+          a[a.length - 1] === "Painel Admin"
+            ? a.length > 1
+              ? a.slice(0, -1)
+              : ["Início"]
+            : a,
+        );
+      }
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [user]);
   const [normalQuery, Q] = useState(""),
     [reviewSearch, reviewQuery] = useState("");
   const [people, People] = useState(false),
@@ -1327,6 +1417,7 @@ function Lume() {
           <SettingsPage
             key={page}
             {...{ page, c, s, user, go, save, profiles, goals }}
+            onReportBug={() => setBugModalOpen(true)}
             exit={(deleted) => {
               if (deleted === true) {
                 try {
@@ -1339,6 +1430,10 @@ function Lume() {
             }}
           />
         );
+      case "Painel Admin":
+        return user?.role === "admin" ? (
+          <AdminPanel user={user} locale={s.locale} onNotify={notify} />
+        ) : null;
       case "Leitor":
         return (
           <div className="journal" style={readerStyle}>
@@ -1437,6 +1532,36 @@ function Lume() {
         return (
           <>
             {screen()}{" "}
+            <View
+              style={[
+                row,
+                {
+                  justifyContent: "center",
+                  flexWrap: "wrap",
+                  gap: 16,
+                  paddingVertical: 4,
+                },
+              ]}
+            >
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setBugModalOpen(true)}
+                style={[row, { gap: 6, paddingVertical: 8, paddingHorizontal: 10 }]}
+              >
+                <Bug size={15} color={c.suave} />
+                {text("Reportar problema", 13, c.suave)}
+              </Pressable>
+              {user?.role === "admin" && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => go("Painel Admin")}
+                  style={[row, { gap: 6, paddingVertical: 8, paddingHorizontal: 10 }]}
+                >
+                  <Shield size={15} color={c.verde} />
+                  {text("Painel Admin", 13, c.verde)}
+                </Pressable>
+              )}
+            </View>
             {user
               ? btn(
                   "Sair da conta",
@@ -1630,7 +1755,12 @@ function Lume() {
     <SafeAreaView style={{ flex: 1, backgroundColor: c.fundo }}>
       <StatusBar style={dark ? "light" : "dark"} />
       <KeyboardAvoidingView
-        style={{ flex: 1, width: "100%", maxWidth: 560, alignSelf: "center" }}
+        style={{
+          flex: 1,
+          width: "100%",
+          maxWidth: page === "Painel Admin" ? 900 : 560,
+          alignSelf: "center",
+        }}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <View
@@ -1728,7 +1858,7 @@ function Lume() {
               {title(titles[page]!, 31, true)}
             </>
           ) : page !== "Acesso" ? (
-            page === "Livro" ? null : (
+            page === "Livro" || page === "Painel Admin" ? null : (
               title(picking ? "Buscar livro" : page, 31, true)
             )
           ) : null}
@@ -1812,6 +1942,13 @@ function Lume() {
           </View>
         )}
       </KeyboardAvoidingView>
+      <BugReportModal
+        open={bugModalOpen}
+        onClose={() => setBugModalOpen(false)}
+        onSuccess={(message) => notify(message, "success")}
+        c={c}
+      />
+      <ToastBanner toast={toast} onDismiss={() => setToast(null)} c={c} />
     </SafeAreaView>
   );
 }

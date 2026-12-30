@@ -68,6 +68,7 @@ export function SettingsPage({
   exit,
   profiles,
   goals,
+  onReportBug,
 }) {
   const [busy, B] = useState(false),
     [msg, M] = useState(""),
@@ -138,44 +139,61 @@ export function SettingsPage({
     });
   }
   function menu() {
-    return groups.map(([heading, ...items]) => (
-      <div key={heading}>
-        <h3>{heading}</h3>
-        <section>
-          {items.map((v) => {
-            if (v === "Tema")
-              return (
-                <div className="themePicker" key={v}>
-                  <div>Aparência</div>
-                  <div role="group" aria-label="Tema">
-                    {themes.map(([k, t, Icon]) => (
-                      <button
-                        key={k}
-                        aria-pressed={s.theme === k}
-                        onClick={() => save({ theme: k })}
-                      >
-                        <Icon size={15} />
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            const out = v === "Sair da conta";
-            return (
-              <button
-                key={v}
-                className={"prefRow" + (out ? " leave" : "")}
-                onClick={() => (out ? (user ? exit() : go("Acesso")) : go(v))}
-              >
-                {out && !user ? "Entrar na conta" : v}
-                <ChevronRight size={16} />
-              </button>
-            );
-          })}
-        </section>
-      </div>
-    ));
+    const isAdmin = user?.role === "admin";
+    return (
+      <>
+        {groups.map(([heading, ...items]) => (
+          <div key={heading}>
+            <h3>{heading}</h3>
+            <section>
+              {items.map((v) => {
+                if (v === "Tema")
+                  return (
+                    <div className="themePicker" key={v}>
+                      <div>Aparência</div>
+                      <div role="group" aria-label="Tema">
+                        {themes.map(([k, t, Icon]) => (
+                          <button
+                            key={k}
+                            aria-pressed={s.theme === k}
+                            onClick={() => save({ theme: k })}
+                          >
+                            <Icon size={15} />
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                const out = v === "Sair da conta";
+                return (
+                  <button
+                    key={v}
+                    className={"prefRow" + (out ? " leave" : "")}
+                    onClick={() => (out ? (user ? exit() : go("Acesso")) : go(v))}
+                  >
+                    {out && !user ? "Entrar na conta" : v}
+                    <ChevronRight size={16} />
+                  </button>
+                );
+              })}
+              {heading === "Geral" && onReportBug && (
+                <button className="prefRow" onClick={onReportBug}>
+                  Reportar problema
+                  <ChevronRight size={16} />
+                </button>
+              )}
+              {heading === "Geral" && isAdmin && (
+                <button className="prefRow" onClick={() => go("Painel Admin")}>
+                  Painel Admin
+                  <ChevronRight size={16} />
+                </button>
+              )}
+            </section>
+          </div>
+        ))}
+      </>
+    );
   }
   function render() {
     if (page === "Configurações") return menu();
@@ -621,41 +639,42 @@ export function SettingsPage({
             <button disabled={busy}>Solicitar redefinição</button>
           </form>
           <h3>Relatar um problema</h3>
-          {user ? (
-            <>
-              <textarea
-                maxLength={1500}
-                aria-label="Descrição do problema"
-                placeholder="O que aconteceu? Não inclua senhas ou dados pessoais."
-                value={details}
-                onChange={(e) => A(e.target.value)}
-              />
-              <button
-                disabled={busy || details.trim().length < 10}
-                onClick={() =>
-                  run(async () => {
-                    await request("/bug-reports/", {
-                      method: "POST",
-                      body: JSON.stringify({
-                        title: "Problema informado no Lume",
-                        description: details.trim(),
-                        category: "other",
-                        severity: "medium",
-                      }),
-                    });
-                    A("");
-                    return "Relato enviado.";
-                  })
-                }
-              >
-                Enviar ao suporte
-              </button>
-            </>
-          ) : (
-            <button onClick={() => go("Acesso")}>
-              Entrar para enviar um relato
-            </button>
-          )}
+          <textarea
+            maxLength={1000}
+            aria-label="Descrição do problema"
+            placeholder="O que aconteceu? Não inclua senhas ou dados pessoais."
+            value={details}
+            onChange={(e) => A(e.target.value)}
+          />
+          <small>
+            {details.length}/1000 · A tela atual e o dispositivo serão enviados
+            automaticamente.
+          </small>
+          <button
+            disabled={busy || details.trim().length < 5}
+            onClick={() =>
+              run(async () => {
+                await request("/bugs", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    category: "other",
+                    description: details.trim(),
+                    page_url:
+                      typeof window !== "undefined" ? window.location.href : "",
+                    app_version: "0.2.0",
+                    user_agent:
+                      typeof navigator !== "undefined"
+                        ? navigator.userAgent
+                        : "",
+                  }),
+                });
+                A("");
+                return "Relato enviado. Obrigado!";
+              })
+            }
+          >
+            Enviar reporte
+          </button>
         </>
       );
   }

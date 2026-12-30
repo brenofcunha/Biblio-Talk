@@ -60,7 +60,8 @@ export type Screen =
   | "Biblioteca"
   | "Perfil"
   | "Resenha"
-  | "Registro";
+  | "Registro"
+  | "Painel Admin";
 
 export const profiles = ["Iniciante", "Casual", "Assíduo"] as const;
 

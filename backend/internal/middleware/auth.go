@@ -32,6 +32,9 @@ func AuthRequired(jwtSecret string, validateSession func(ctx context.Context, se
 		c.Locals("userId", claims.UserID)
 		c.Locals("username", claims.Username)
 		c.Locals("sessionId", claims.SessionID)
+		if claims.Role != "" {
+			c.Locals("userRole", claims.Role)
+		}
 		return c.Next()
 	}
 }
@@ -62,6 +65,34 @@ func AuthOptional(jwtSecret string, validateSession func(ctx context.Context, se
 		c.Locals("userId", claims.UserID)
 		c.Locals("username", claims.Username)
 		c.Locals("sessionId", claims.SessionID)
+		if claims.Role != "" {
+			c.Locals("userRole", claims.Role)
+		}
+		return c.Next()
+	}
+}
+
+// RequireAdmin ensures the authenticated user has role == "admin".
+// When resolveRole is provided, it queries the live database role so manual
+// promotions/revocations take effect immediately without waiting for JWT expiry.
+func RequireAdmin(resolveRole func(ctx context.Context, userID string) (string, error)) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		userID, _ := c.Locals("userId").(string)
+		if strings.TrimSpace(userID) == "" {
+			return utils.Fail(c, fiber.StatusUnauthorized, "unauthorized", "Autenticação necessária", "")
+		}
+		role, _ := c.Locals("userRole").(string)
+		if resolveRole != nil {
+			liveRole, err := resolveRole(c.UserContext(), userID)
+			if err != nil {
+				return utils.Fail(c, fiber.StatusForbidden, "forbidden", "Acesso restrito a administradores", "")
+			}
+			role = liveRole
+			c.Locals("userRole", role)
+		}
+		if strings.ToLower(strings.TrimSpace(role)) != "admin" {
+			return utils.Fail(c, fiber.StatusForbidden, "forbidden", "Acesso restrito a administradores", "")
+		}
 		return c.Next()
 	}
 }

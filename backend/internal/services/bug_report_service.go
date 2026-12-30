@@ -6,23 +6,28 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode"
 
+	"github.com/google/uuid"
 	"lume_api/internal/dto"
 	"lume_api/internal/models"
-	"lume_api/internal/repositories"
 )
 
 var ErrInvalidBugReport = errors.New("dados do reporte de bug inválidos")
 
 var validBugCategories = map[string]bool{
-	"ui":          true,
-	"auth":        true,
-	"books":       true,
-	"feed":        true,
-	"notes":       true,
-	"profile":     true,
-	"performance": true,
-	"other":       true,
+	"ui":      true,
+	"search":  true,
+	"books":   true,
+	"profile": true,
+	"other":   true,
+}
+
+var validBugStatuses = map[string]bool{
+	"open":     true,
+	"triaged":  true,
+	"resolved": true,
+	"ignored":  true,
 }
 
 var validBugSeverities = map[string]bool{
@@ -32,13 +37,112 @@ var validBugSeverities = map[string]bool{
 	"critical": true,
 }
 
+type BugReportStore interface {
+	Create(ctx context.Context, userID string, report models.BugReport) (*models.BugReport, error)
+	CreateReport(ctx context.Context, userID *string, report models.BugReport) (*models.BugReport, error)
+	ListByUser(ctx context.Context, userID string, limit int) ([]models.BugReport, error)
+	ListAllForAdmin(ctx context.Context, status string, limit int) ([]models.BugReport, error)
+	UpdateStatus(ctx context.Context, reportID, status string) (*models.BugReport, error)
+	UpdateScreenshot(ctx context.Context, userID, reportID, url, storagePath string) (*models.BugReport, error)
+	DeleteOwn(ctx context.Context, userID, reportID string) error
+}
+
 type BugReportService struct {
-	repo    *repositories.BugReportRepository
+	repo    BugReportStore
 	storage *SupabaseStorageService
 }
 
-func NewBugReportService(repo *repositories.BugReportRepository, storage *SupabaseStorageService) *BugReportService {
+func NewBugReportService(repo BugReportStore, storage *SupabaseStorageService) *BugReportService {
 	return &BugReportService{repo: repo, storage: storage}
+}
+
+func sanitizeMetadataString(raw *string, maxRunes int) *string {
+	if raw == nil {
+		return nil
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\t' {
+			return -1
+		}
+		return r
+	}, *raw)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return nil
+	}
+	runes := []rune(cleaned)
+	if len(runes) > maxRunes {
+		cleaned = string(runes[:maxRunes])
+	}
+	return &cleaned
+}
+
+func pickOptionalString(primary, fallback *string) *string {
+	if primary != nil && strings.TrimSpace(*primary) != "" {
+		return primary
+	}
+	return fallback
+}
+
+// CreateSimple handles the MVP POST /api/bugs endpoint (text + automatic client metadata only).
+func (s *BugReportService) CreateSimple(ctx context.Context, userID *string, req dto.CreateBugRequest, headerUserAgent string) (*models.BugReport, error) {
+	category := strings.ToLower(strings.TrimSpace(req.Category))
+	if !validBugCategories[category] {
+		return nil, fmt.Errorf("%w: categoria inválida (use ui, search, books, profile ou other)", ErrInvalidBugReport)
+	}
+	desc := strings.TrimSpace(req.Description)
+	descLen := len([]rune(desc))
+	if descLen < 5 || descLen > 1000 {
+		return nil, fmt.Errorf("%w: descrição deve ter entre 5 e 1000 caracteres", ErrInvalidBugReport)
+	}
+
+	pageURL := sanitizeMetadataString(pickOptionalString(req.PageURL, req.PageURLAlt), 500)
+	appVersion := sanitizeMetadataString(pickOptionalString(req.AppVersion, req.AppVerAlt), 64)
+	uaRaw := pickOptionalString(req.UserAgent, req.UserAgentAlt)
+	if uaRaw == nil && strings.TrimSpace(headerUserAgent) != "" {
+		ua := headerUserAgent
+		uaRaw = &ua
+	}
+	userAgent := sanitizeMetadataString(uaRaw, 512)
+
+	var cleanUserID *string
+	if userID != nil && strings.TrimSpace(*userID) != "" {
+		trimmed := strings.TrimSpace(*userID)
+		cleanUserID = &trimmed
+	}
+
+	return s.repo.CreateReport(ctx, cleanUserID, models.BugReport{
+		Category:    category,
+		Description: desc,
+		PageURL:     pageURL,
+		AppVersion:  appVersion,
+		UserAgent:   userAgent,
+	})
+}
+
+func (s *BugReportService) ListForAdmin(ctx context.Context, status string, limit int) ([]models.BugReport, error) {
+	cleanStatus := strings.ToLower(strings.TrimSpace(status))
+	if cleanStatus == "all" {
+		cleanStatus = ""
+	}
+	if cleanStatus != "" && !validBugStatuses[cleanStatus] {
+		return nil, fmt.Errorf("%w: status inválido (use open, triaged, resolved ou ignored)", ErrInvalidBugReport)
+	}
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	return s.repo.ListAllForAdmin(ctx, cleanStatus, limit)
+}
+
+func (s *BugReportService) UpdateStatus(ctx context.Context, reportID, status string) (*models.BugReport, error) {
+	if _, err := uuid.Parse(strings.TrimSpace(reportID)); err != nil {
+		return nil, fmt.Errorf("%w: identificador de reporte inválido", ErrInvalidBugReport)
+	}
+	cleanStatus := strings.ToLower(strings.TrimSpace(status))
+	if !validBugStatuses[cleanStatus] {
+		return nil, fmt.Errorf("%w: status inválido (use open, triaged, resolved ou ignored)", ErrInvalidBugReport)
+	}
+	return s.repo.UpdateStatus(ctx, strings.TrimSpace(reportID), cleanStatus)
 }
 
 func (s *BugReportService) Create(ctx context.Context, userID string, req dto.CreateBugReportRequest) (*models.BugReport, error) {
@@ -79,7 +183,7 @@ func (s *BugReportService) Create(ctx context.Context, userID string, req dto.Cr
 		Description:      desc,
 		Category:         category,
 		Severity:         severity,
-		PageURL:          normalizeOptionalString(req.PageURL),
+		PageURL:          sanitizeMetadataString(req.PageURL, 500),
 		ScreenName:       normalizeOptionalString(req.ScreenName),
 		StepsToReproduce: normalizeOptionalString(req.StepsToReproduce),
 		ClientMetadata:   req.ClientMetadata,

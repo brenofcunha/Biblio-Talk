@@ -21,7 +21,7 @@ func NewUserRepository(db *pgxpool.Pool) *UserRepository { return &UserRepositor
 
 const userSelectColumns = `id,username,display_name,email,password_hash,bio,avatar_url,banner_url,accent_color,location,
 	favorite_genres,ARRAY(SELECT unnest(pinned_book_ids)::text),ARRAY(SELECT unnest(top_4_book_ids)::text),
-	is_public,show_activity,show_notes,show_annual_goal,created_at`
+	is_public,show_activity,show_notes,show_annual_goal,COALESCE(role,'user'),created_at`
 
 func scanUserRow(row pgx.Row) (*models.User, error) {
 	u := &models.User{}
@@ -29,7 +29,7 @@ func scanUserRow(row pgx.Row) (*models.User, error) {
 		&u.ID, &u.Username, &u.DisplayName, &u.Email, &u.PasswordHash,
 		&u.Bio, &u.AvatarURL, &u.BannerURL, &u.AccentColor, &u.Location,
 		&u.FavoriteGenres, &u.PinnedBookIDs, &u.Top4BookIDs,
-		&u.IsPublic, &u.ShowActivity, &u.ShowNotes, &u.ShowAnnualGoal, &u.CreatedAt,
+		&u.IsPublic, &u.ShowActivity, &u.ShowNotes, &u.ShowAnnualGoal, &u.Role, &u.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -45,6 +45,9 @@ func scanUserRow(row pgx.Row) (*models.User, error) {
 	}
 	if strings.TrimSpace(u.AccentColor) == "" {
 		u.AccentColor = "#163A28"
+	}
+	if strings.TrimSpace(u.Role) == "" {
+		u.Role = "user"
 	}
 	return u, nil
 }
@@ -63,6 +66,18 @@ func (r *UserRepository) FindByEmail(ctx context.Context, email string) (*models
 func (r *UserRepository) FindByID(ctx context.Context, id string) (*models.User, error) {
 	q := `SELECT ` + userSelectColumns + ` FROM users WHERE id=$1`
 	return scanUserRow(r.DB.QueryRow(ctx, q, id))
+}
+
+func (r *UserRepository) GetRoleByID(ctx context.Context, id string) (string, error) {
+	var role string
+	err := r.DB.QueryRow(ctx, `SELECT COALESCE(role,'user') FROM users WHERE id=$1`, id).Scan(&role)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(role) == "" {
+		return "user", nil
+	}
+	return role, nil
 }
 
 func (r *UserRepository) FindByUsername(ctx context.Context, username string) (*models.User, error) {
@@ -379,7 +394,7 @@ func (r *UserRepository) ExportUserData(ctx context.Context, userID string) (map
 		"following":        `SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.created_at), '[]'::jsonb) FROM social s WHERE s.follower_id=$1`,
 		"followers":        `SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.created_at), '[]'::jsonb) FROM social s WHERE s.following_id=$1`,
 		"likes":            `SELECT COALESCE(jsonb_agg(to_jsonb(ll) ORDER BY ll.created_at), '[]'::jsonb) FROM log_likes ll WHERE ll.user_id=$1`,
-		"comments":         `SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.created_at), '[]'::jsonb) FROM comments c WHERE c.user_id=$1`,
+		"comments":         `SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.created_at), '[]'::jsonb) FROM comments c WHERE c.user_id=$1 AND c.deleted_at IS NULL`,
 		"yearStats":        `SELECT COALESCE(jsonb_agg(to_jsonb(s) ORDER BY s.year), '[]'::jsonb) FROM user_year_stats s WHERE s.user_id=$1`,
 		"annualChallenges": `SELECT COALESCE(jsonb_agg(to_jsonb(ac) ORDER BY ac.year), '[]'::jsonb) FROM annual_challenges ac WHERE ac.user_id=$1`,
 		"consents":         `SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.recorded_at), '[]'::jsonb) FROM user_consents c WHERE c.user_id=$1`,
@@ -676,7 +691,7 @@ func (r *UserRepository) ListVisibleUserNotes(ctx context.Context, targetUserID 
 			n.note_type, n.page_number, n.image_url, n.visibility, n.share_slug, n.content,
 			COALESCE(n.published_at, n.created_at) AS created_at,
 			(SELECT count(*)::int FROM note_likes nl WHERE nl.note_id = n.id) AS likes_count,
-			(SELECT count(*)::int FROM note_comments nc WHERE nc.note_id = n.id) AS comments_count
+			(SELECT count(*)::int FROM note_comments nc WHERE nc.note_id = n.id AND nc.deleted_at IS NULL) AS comments_count
 		FROM private_notes n
 		LEFT JOIN reading_sessions rs ON rs.id = n.reading_session_id
 		LEFT JOIN books b ON b.id = COALESCE(n.book_id, rs.book_id)

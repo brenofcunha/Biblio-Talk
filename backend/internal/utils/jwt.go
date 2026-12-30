@@ -11,15 +11,24 @@ type Claims struct {
 	UserID    string `json:"userId"`
 	Username  string `json:"username"`
 	SessionID string `json:"sessionId"`
+	Role      string `json:"role,omitempty"`
 	jwt.RegisteredClaims
 }
 
 func GenerateToken(secret, userID, username, sessionID string, expiration time.Duration) (string, error) {
+	return GenerateTokenWithRole(secret, userID, username, sessionID, "user", expiration)
+}
+
+func GenerateTokenWithRole(secret, userID, username, sessionID, role string, expiration time.Duration) (string, error) {
+	if role == "" {
+		role = "user"
+	}
 	now := time.Now()
 	claims := Claims{
 		UserID:    userID,
 		Username:  username,
 		SessionID: sessionID,
+		Role:      role,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwt.NewNumericDate(now),

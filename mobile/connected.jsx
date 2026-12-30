@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { View, TextInput, Pressable } from "react-native-web";
-import { Heart, MessageCircle, Eye, EyeOff } from "lucide-react";
+import { Heart, MessageCircle, Eye, EyeOff, Trash2 } from "lucide-react";
 import { request } from "./client";
 const send = (path, data, method = "POST") =>
   request(path, { method, body: data ? JSON.stringify(data) : undefined });
@@ -566,8 +566,32 @@ export function Actions({
     [draft, D] = useState(""),
     [msg, M] = useState(""),
     [busy, B] = useState(false),
-    [spoiler, S] = useState(false);
+    [spoiler, S] = useState(false),
+    [modTarget, setModTarget] = useState(null),
+    [modReason, setModReason] = useState(""),
+    [modBusy, setModBusy] = useState(false);
+  const isAdmin = user?.role === "admin";
   if (post.source === "review") return text("Resenha publicada", 13);
+  async function moderateComment(commentId) {
+    if (!isAdmin || !commentId || modBusy) return;
+    setModBusy(true);
+    M("");
+    try {
+      await send(
+        "/admin/comments/" + encodeURIComponent(commentId),
+        modReason.trim() ? { reason: modReason.trim() } : {},
+        "DELETE",
+      );
+      A((old) => (old || []).filter((x) => x.id !== commentId));
+      setModTarget(null);
+      setModReason("");
+      M("Comentário removido pela moderação.");
+    } catch (e) {
+      M(e?.message || "Não foi possível remover o comentário.");
+    } finally {
+      setModBusy(false);
+    }
+  }
   async function run(kind) {
     if (!user) return enter();
     if (busy) return;
@@ -652,15 +676,39 @@ export function Actions({
           {!comments?.length && text("Seja o primeiro a comentar.")}
           {comments?.map((v, i) => (
             <View key={v.id || i} style={{ gap: 4 }}>
-              {text(
-                v.username
-                  ? "@" + v.username
-                  : v.userId === user.id
-                    ? "Você"
-                    : "Leitor",
-                13,
-                c.verde,
-              )}
+              <View
+                style={[
+                  row,
+                  { justifyContent: "space-between", flexWrap: "nowrap" },
+                ]}
+              >
+                {text(
+                  v.username
+                    ? "@" + v.username
+                    : v.userId === user?.id
+                      ? "Você"
+                      : "Leitor",
+                  13,
+                  c.verde,
+                )}
+                {isAdmin && v.id && (
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel="Moderar comentário"
+                    onPress={() => {
+                      setModReason("");
+                      setModTarget(modTarget === v.id ? null : v.id);
+                    }}
+                    style={{
+                      padding: 6,
+                      borderRadius: 10,
+                      opacity: modTarget === v.id ? 1 : 0.7,
+                    }}
+                  >
+                    <Trash2 size={15} color={c.suave} />
+                  </Pressable>
+                )}
+              </View>
               {v.hasSpoiler && !revealSpoilers ? (
                 <Pressable
                   onPress={() =>
@@ -675,6 +723,63 @@ export function Actions({
                 </Pressable>
               ) : (
                 text(v.content || v.commentText, 15, c.texto)
+              )}
+              {isAdmin && modTarget === v.id && (
+                <View
+                  style={{
+                    gap: 8,
+                    marginTop: 4,
+                    padding: 10,
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: c.linha,
+                    backgroundColor: c.fundo,
+                  }}
+                >
+                  {text("Remover este comentário da visualização pública?", 13, c.texto)}
+                  <TextInput
+                    style={[input, { padding: 10, fontSize: 14 }]}
+                    placeholder="Motivo da remoção (opcional)"
+                    placeholderTextColor={c.suave}
+                    maxLength={500}
+                    editable={!modBusy}
+                    value={modReason}
+                    onChangeText={setModReason}
+                  />
+                  <View style={[row, { justifyContent: "flex-end" }]}>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={modBusy}
+                      onPress={() => {
+                        setModTarget(null);
+                        setModReason("");
+                      }}
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 12,
+                        borderRadius: 16,
+                        borderWidth: 1,
+                        borderColor: c.linha,
+                      }}
+                    >
+                      {text("Cancelar", 13, c.suave)}
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={modBusy}
+                      onPress={() => moderateComment(v.id)}
+                      style={{
+                        paddingVertical: 8,
+                        paddingHorizontal: 14,
+                        borderRadius: 16,
+                        backgroundColor: "#b84b39",
+                        opacity: modBusy ? 0.6 : 1,
+                      }}
+                    >
+                      {text(modBusy ? "Removendo…" : "Remover", 13, "#fff")}
+                    </Pressable>
+                  </View>
+                </View>
               )}
             </View>
           ))}

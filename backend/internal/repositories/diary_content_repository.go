@@ -113,7 +113,7 @@ func (r *DiaryRepository) hydrateNoteDetails(ctx context.Context, note *models.P
 	_ = r.DB.QueryRow(ctx, `
 		SELECT
 			(SELECT count(*)::int FROM note_likes WHERE note_id=$1),
-			(SELECT count(*)::int FROM note_comments WHERE note_id=$1),
+			(SELECT count(*)::int FROM note_comments WHERE note_id=$1 AND deleted_at IS NULL),
 			CASE WHEN $2 <> '' THEN EXISTS(SELECT 1 FROM note_likes WHERE note_id=$1 AND user_id=$2::uuid) ELSE false END
 	`, note.ID, viewerID).Scan(&note.LikesCount, &note.CommentsCount, &note.LikedByMe)
 
@@ -325,7 +325,7 @@ func (r *DiaryRepository) ListNoteComments(ctx context.Context, viewerID, noteID
 		SELECT c.id, c.note_id, c.user_id, u.username, c.content, c.has_spoiler, c.created_at
 		FROM note_comments c
 		JOIN users u ON u.id = c.user_id
-		WHERE c.note_id=$1
+		WHERE c.note_id=$1 AND c.deleted_at IS NULL
 		ORDER BY c.created_at ASC
 	`, noteID)
 	if err != nil {

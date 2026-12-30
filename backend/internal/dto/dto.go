@@ -235,3 +235,24 @@ type CreateBugReportRequest struct {
 	StepsToReproduce *string                `json:"stepsToReproduce"`
 	ClientMetadata   map[string]interface{} `json:"clientMetadata"`
 }
+
+type CreateBugRequest struct {
+	Category     string  `json:"category"`
+	Description  string  `json:"description"`
+	PageURL      *string `json:"page_url"`
+	PageURLAlt   *string `json:"pageUrl"`
+	AppVersion   *string `json:"app_version"`
+	AppVerAlt    *string `json:"appVersion"`
+	UserAgent    *string `json:"user_agent"`
+	UserAgentAlt *string `json:"userAgent"`
+}
+
+type UpdateBugStatusRequest struct {
+	Status string `json:"status"`
+}
+
+type ModerateCommentRequest struct {
+	Reason       *string `json:"reason"`
+	DeleteReason *string `json:"delete_reason"`
+	ReasonAlt    *string `json:"deleteReason"`
+}

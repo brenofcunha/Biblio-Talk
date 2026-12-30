@@ -20,25 +20,30 @@ import (
 	"lume_api/internal/utils"
 )
 
+type CommentModerator interface {
+	ModerateDeleteComment(ctx context.Context, commentID, adminID string, reason *string) error
+}
+
 type Handler struct {
-	Cfg             config.Config
-	DB              *pgxpool.Pool
-	UserRepo        *repositories.UserRepository
-	Auth            *services.AuthService
-	Users           *services.UserService
-	Books           *services.BookService
-	Logs            *services.LogService
-	Shelves         *services.ShelfService
-	Lists           *services.ListService
-	Feed            *services.FeedService
-	Stats           *services.StatsService
-	Diary           *services.DiaryService
-	Recommendations *services.RecommendationService
-	BugReports      *services.BugReportService
+	Cfg              config.Config
+	DB               *pgxpool.Pool
+	UserRepo         *repositories.UserRepository
+	Auth             *services.AuthService
+	Users            *services.UserService
+	Books            *services.BookService
+	Logs             *services.LogService
+	Shelves          *services.ShelfService
+	Lists            *services.ListService
+	Feed             *services.FeedService
+	Stats            *services.StatsService
+	Diary            *services.DiaryService
+	Recommendations  *services.RecommendationService
+	BugReports       *services.BugReportService
+	CommentModerator CommentModerator
 }
 
 func New(cfg config.Config, db *pgxpool.Pool, userRepo *repositories.UserRepository, auth *services.AuthService, users *services.UserService, books *services.BookService, logs *services.LogService, shelves *services.ShelfService, lists *services.ListService, feed *services.FeedService, stats *services.StatsService, diary *services.DiaryService) *Handler {
-	return &Handler{Cfg: cfg, DB: db, UserRepo: userRepo, Auth: auth, Users: users, Books: books, Logs: logs, Shelves: shelves, Lists: lists, Feed: feed, Stats: stats, Diary: diary}
+	return &Handler{Cfg: cfg, DB: db, UserRepo: userRepo, Auth: auth, Users: users, Books: books, Logs: logs, Shelves: shelves, Lists: lists, Feed: feed, Stats: stats, Diary: diary, CommentModerator: logs}
 }
 
 func (h *Handler) WithRecommendations(rec *services.RecommendationService) *Handler {

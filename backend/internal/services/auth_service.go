@@ -157,7 +157,7 @@ func (s *AuthService) Refresh(ctx context.Context, refreshToken string) (*AuthSe
 	if err != nil {
 		return nil, err
 	}
-	accessToken, err := utils.GenerateToken(s.jwtSecret, user.ID, user.Username, sessionID, s.jwtDuration)
+	accessToken, err := utils.GenerateTokenWithRole(s.jwtSecret, user.ID, user.Username, sessionID, user.Role, s.jwtDuration)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +195,13 @@ func (s *AuthService) ValidateSession(ctx context.Context, sessionID string) (bo
 		return false, nil
 	}
 	return s.authRepo.IsSessionActive(ctx, sessionID)
+}
+
+func (s *AuthService) GetUserRole(ctx context.Context, userID string) (string, error) {
+	if strings.TrimSpace(userID) == "" {
+		return "", ErrInvalidSession
+	}
+	return s.users.GetRoleByID(ctx, userID)
 }
 
 func (s *AuthService) RequestEmailVerification(ctx context.Context, email string) error {
@@ -281,7 +288,7 @@ func (s *AuthService) createSession(ctx context.Context, user *models.User) (*Au
 	if err != nil {
 		return nil, err
 	}
-	accessToken, err := utils.GenerateToken(s.jwtSecret, user.ID, user.Username, sessionID, s.jwtDuration)
+	accessToken, err := utils.GenerateTokenWithRole(s.jwtSecret, user.ID, user.Username, sessionID, user.Role, s.jwtDuration)
 	if err != nil {
 		return nil, err
 	}

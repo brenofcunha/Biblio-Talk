@@ -20,6 +20,7 @@ type User struct {
 	ShowActivity   bool      `json:"showActivity" db:"show_activity"`
 	ShowNotes      bool      `json:"showNotes" db:"show_notes"`
 	ShowAnnualGoal bool      `json:"showAnnualGoal" db:"show_annual_goal"`
+	Role           string    `json:"role" db:"role"`
 	CreatedAt      time.Time `json:"createdAt" db:"created_at"`
 }
 
@@ -307,20 +308,29 @@ type YearStats struct {
 	NetworkWeekPeople   int                `json:"networkWeekPeople"`
 }
 
+type BugReportAuthor struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"displayName,omitempty"`
+}
+
 type BugReport struct {
 	ID                    string                 `json:"id" db:"id"`
-	UserID                string                 `json:"userId" db:"user_id"`
-	Title                 string                 `json:"title" db:"title"`
+	UserID                *string                `json:"userId,omitempty" db:"user_id"`
+	Author                *BugReportAuthor       `json:"user,omitempty" db:"-"`
+	Title                 string                 `json:"title,omitempty" db:"title"`
 	Description           string                 `json:"description" db:"description"`
 	Category              string                 `json:"category" db:"category"`
-	Severity              string                 `json:"severity" db:"severity"`
+	Severity              string                 `json:"severity,omitempty" db:"severity"`
 	Status                string                 `json:"status" db:"status"`
 	PageURL               *string                `json:"pageUrl,omitempty" db:"page_url"`
+	AppVersion            *string                `json:"appVersion,omitempty" db:"app_version"`
+	UserAgent             *string                `json:"userAgent,omitempty" db:"user_agent"`
 	ScreenName            *string                `json:"screenName,omitempty" db:"screen_name"`
 	StepsToReproduce      *string                `json:"stepsToReproduce,omitempty" db:"steps_to_reproduce"`
 	ScreenshotURL         *string                `json:"screenshotUrl,omitempty" db:"screenshot_url"`
 	ScreenshotStoragePath *string                `json:"-" db:"screenshot_storage_path"`
-	ClientMetadata        map[string]interface{} `json:"clientMetadata" db:"client_metadata"`
+	ClientMetadata        map[string]interface{} `json:"clientMetadata,omitempty" db:"client_metadata"`
 	CreatedAt             time.Time              `json:"createdAt" db:"created_at"`
 	UpdatedAt             time.Time              `json:"updatedAt" db:"updated_at"`
 }

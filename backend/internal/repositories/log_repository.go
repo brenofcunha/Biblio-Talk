@@ -78,7 +78,7 @@ func (r *LogRepository) AddComment(ctx context.Context, userID, logID, text stri
 }
 
 func (r *LogRepository) ListComments(ctx context.Context, logID string) ([]models.Comment, error) {
-	rows, err := r.DB.Query(ctx, `SELECT id,user_id,log_id,comment_text,created_at FROM comments WHERE log_id=$1 ORDER BY created_at ASC`, logID)
+	rows, err := r.DB.Query(ctx, `SELECT id,user_id,log_id,comment_text,created_at FROM comments WHERE log_id=$1 AND deleted_at IS NULL ORDER BY created_at ASC`, logID)
 	if err != nil {
 		return nil, err
 	}
@@ -92,6 +92,33 @@ func (r *LogRepository) ListComments(ctx context.Context, logID string) ([]model
 		out = append(out, c)
 	}
 	return out, rows.Err()
+}
+
+func (r *LogRepository) SoftDeleteComment(ctx context.Context, commentID, adminID string, reason *string) error {
+	tag, err := r.DB.Exec(ctx, `
+		UPDATE comments
+		SET deleted_at = now(), deleted_by = $2, delete_reason = $3
+		WHERE id = $1 AND deleted_at IS NULL
+	`, commentID, adminID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() > 0 {
+		return nil
+	}
+	// Fallback to public note comments so a single moderation endpoint covers all feed comments.
+	tag, err = r.DB.Exec(ctx, `
+		UPDATE note_comments
+		SET deleted_at = now(), deleted_by = $2, delete_reason = $3
+		WHERE id = $1 AND deleted_at IS NULL
+	`, commentID, adminID, reason)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
 
 func (r *LogRepository) ListUserLogsByUsername(ctx context.Context, username string, limit int) ([]map[string]interface{}, error) {
