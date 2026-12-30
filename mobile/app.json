@@ -5,6 +5,18 @@
     "version": "0.1.0",
     "userInterfaceStyle": "automatic",
     "orientation": "portrait",
-    "platforms": ["ios", "android"]
+    "platforms": [
+      "ios",
+      "android"
+    ],
+    "android": {
+      "package": "br.com.lume.leitura"
+    },
+    "ios": {
+      "bundleIdentifier": "br.com.lume.leitura",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Escolha uma foto de perfil ou capa no Lume."
+      }
+    }
   }
 }
