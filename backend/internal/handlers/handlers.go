@@ -621,7 +621,10 @@ func (h *Handler) Follow(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
 	created, followersCount, followingCount, err := h.Users.FollowWithCounts(ctx, c.Locals("userId").(string), c.Params("id"))
-	if err != nil {
+	if errors.Is(err,repositories.ErrFollowPending) {
+        return utils.Success(c,202,map[string]bool{"pending":true,"following":false},"Solicitação enviada")
+    }
+    if err != nil {
 		return socialError(c, err, "Falha ao seguir usuário")
 	}
 	status := fiber.StatusCreated
