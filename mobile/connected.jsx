@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { View, TextInput, Pressable } from "react-native-web";
-import { Heart, MessageCircle, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Heart, MessageCircle, Eye, EyeOff, Trash2, Flag } from "lucide-react";
 import { request } from "./client";
 const send = (path, data, method = "POST") =>
   request(path, { method, body: data ? JSON.stringify(data) : undefined });
@@ -551,6 +551,7 @@ export function Actions({
   enter,
 }) {
   const note = post.source === "note",
+    isReview = post.source === "review",
     path = "/" + (note ? "notes" : "logs") + "/" + post.id;
   const key = "lume.like." + user?.id + path;
   const [liked, L] = useState(() => {
@@ -569,9 +570,142 @@ export function Actions({
     [spoiler, S] = useState(false),
     [modTarget, setModTarget] = useState(null),
     [modReason, setModReason] = useState(""),
-    [modBusy, setModBusy] = useState(false);
+    [modBusy, setModBusy] = useState(false),
+    [reportTarget, setReportTarget] = useState(null),
+    [reportReason, setReportReason] = useState("spoiler"),
+    [reportDetails, setReportDetails] = useState(""),
+    [reportBusy, setReportBusy] = useState(false);
   const isAdmin = user?.role === "admin";
-  if (post.source === "review") return text("Resenha publicada", 13);
+  const reportReasons = [
+    ["spoiler", "Spoiler sem aviso"],
+    ["abuse", "Conteúdo abusivo"],
+    ["spam", "Spam"],
+    ["other", "Outro"],
+  ];
+  async function submitReport() {
+    if (!user) return enter();
+    if (!reportTarget || reportBusy) return;
+    setReportBusy(true);
+    M("");
+    try {
+      await send("/reports", {
+        targetType: reportTarget.type,
+        targetId: reportTarget.id,
+        reason: reportReason,
+        details: reportDetails.trim() || undefined,
+      });
+      setReportTarget(null);
+      setReportDetails("");
+      setReportReason("spoiler");
+      M("Denúncia enviada para análise.");
+    } catch (e) {
+      M(e?.message || "Não foi possível enviar a denúncia.");
+    } finally {
+      setReportBusy(false);
+    }
+  }
+  const reportBox = reportTarget ? (
+    <View
+      style={{
+        gap: 8,
+        padding: 12,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: c.linha,
+        backgroundColor: c.fundo,
+      }}
+    >
+      {text("Denunciar conteúdo para análise da moderação:", 13, c.texto)}
+      <View style={[row, { gap: 6 }]}>
+        {reportReasons.map(([rk, label]) => (
+          <Pressable
+            key={rk}
+            accessibilityRole="button"
+            accessibilityState={{ selected: reportReason === rk }}
+            onPress={() => setReportReason(rk)}
+            style={{
+              paddingVertical: 7,
+              paddingHorizontal: 11,
+              borderRadius: 16,
+              borderWidth: 1,
+              borderColor: reportReason === rk ? c.verde : c.linha,
+              backgroundColor: reportReason === rk ? c.verde : c.card,
+            }}
+          >
+            {text(label, 12, reportReason === rk ? c.sobre : c.texto)}
+          </Pressable>
+        ))}
+      </View>
+      <TextInput
+        style={[input, { padding: 10, fontSize: 14 }]}
+        placeholder="Detalhes (opcional)"
+        placeholderTextColor={c.suave}
+        maxLength={500}
+        editable={!reportBusy}
+        value={reportDetails}
+        onChangeText={setReportDetails}
+      />
+      <View style={[row, { justifyContent: "flex-end" }]}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={reportBusy}
+          onPress={() => {
+            setReportTarget(null);
+            setReportDetails("");
+          }}
+          style={{
+            paddingVertical: 8,
+            paddingHorizontal: 12,
+            borderRadius: 16,
+            borderWidth: 1,
+            borderColor: c.linha,
+          }}
+        >
+          {text("Cancelar", 13, c.suave)}
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={reportBusy}
+          onPress={submitReport}
+          style={{
+            paddingVertical: 8,
+            paddingHorizontal: 14,
+            borderRadius: 16,
+            backgroundColor: c.verde,
+            opacity: reportBusy ? 0.6 : 1,
+          }}
+        >
+          {text(reportBusy ? "Enviando…" : "Enviar denúncia", 13, c.sobre)}
+        </Pressable>
+      </View>
+    </View>
+  ) : null;
+  if (isReview) {
+    return (
+      <View style={{ gap: 8 }}>
+        <View style={[row, { justifyContent: "space-between" }]}>
+          {text("Resenha publicada", 13)}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              if (!user) return enter();
+              setReportTarget(
+                reportTarget?.id === post.id
+                  ? null
+                  : { type: "review", id: post.id },
+              );
+            }}
+            style={[row, { minHeight: 36, gap: 5 }]}
+          >
+            <Flag size={15} color={c.suave} />
+            {text("Denunciar", 13, c.suave)}
+          </Pressable>
+        </View>
+        {reportBox}
+        {!!msg && text(msg, 13, c.verde)}
+      </View>
+    );
+  }
   async function moderateComment(commentId) {
     if (!isAdmin || !commentId || modBusy) return;
     setModBusy(true);
@@ -670,7 +804,24 @@ export function Actions({
             c.verde,
           )}
         </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Denunciar publicação"
+          style={[row, { minHeight: 42, gap: 5 }]}
+          onPress={() => {
+            if (!user) return enter();
+            setReportTarget(
+              reportTarget?.id === post.id
+                ? null
+                : { type: note ? "note" : "log", id: post.id },
+            );
+          }}
+        >
+          <Flag size={16} color={c.suave} />
+          {text("Denunciar", 13, c.suave)}
+        </Pressable>
       </View>
+      {reportTarget && reportTarget.id === post.id && reportBox}
       {open && (
         <>
           {!comments?.length && text("Seja o primeiro a comentar.")}
@@ -691,23 +842,45 @@ export function Actions({
                   13,
                   c.verde,
                 )}
-                {isAdmin && v.id && (
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Moderar comentário"
-                    onPress={() => {
-                      setModReason("");
-                      setModTarget(modTarget === v.id ? null : v.id);
-                    }}
-                    style={{
-                      padding: 6,
-                      borderRadius: 10,
-                      opacity: modTarget === v.id ? 1 : 0.7,
-                    }}
-                  >
-                    <Trash2 size={15} color={c.suave} />
-                  </Pressable>
-                )}
+                <View style={[row, { gap: 4 }]}>
+                  {v.id && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Denunciar comentário"
+                      onPress={() => {
+                        if (!user) return enter();
+                        setReportTarget(
+                          reportTarget?.id === v.id
+                            ? null
+                            : {
+                                type: note ? "note_comment" : "comment",
+                                id: v.id,
+                              },
+                        );
+                      }}
+                      style={{ padding: 6, borderRadius: 10 }}
+                    >
+                      <Flag size={14} color={c.suave} />
+                    </Pressable>
+                  )}
+                  {isAdmin && v.id && (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel="Moderar comentário"
+                      onPress={() => {
+                        setModReason("");
+                        setModTarget(modTarget === v.id ? null : v.id);
+                      }}
+                      style={{
+                        padding: 6,
+                        borderRadius: 10,
+                        opacity: modTarget === v.id ? 1 : 0.7,
+                      }}
+                    >
+                      <Trash2 size={15} color={c.suave} />
+                    </Pressable>
+                  )}
+                </View>
               </View>
               {v.hasSpoiler && !revealSpoilers ? (
                 <Pressable
@@ -724,6 +897,7 @@ export function Actions({
               ) : (
                 text(v.content || v.commentText, 15, c.texto)
               )}
+              {reportTarget && reportTarget.id === v.id && reportBox}
               {isAdmin && modTarget === v.id && (
                 <View
                   style={{

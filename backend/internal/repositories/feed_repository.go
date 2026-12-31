@@ -49,7 +49,7 @@ func (r *FeedRepository) isNoteSpoilerBlocked(ctx context.Context, viewerID, aut
 
 func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, limit int, cursor string) ([]map[string]interface{}, string, error) {
 	base := `
-	SELECT id, author_id, created_at, username, avatar_url, accent_color, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, chapter, image_url, share_slug
+	SELECT id, author_id, created_at, username, avatar_url, accent_color, book_id, title, authors, cover_url, rating, review_text, contains_spoilers, likes_count, comments_count, source, note_type, page_number, chapter, image_url, share_slug, activity_type
 	FROM (
 		SELECT
 			l.id,
@@ -72,7 +72,8 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 			NULL::int AS page_number,
 			NULL::int AS chapter,
 			NULL::text AS image_url,
-			NULL::text AS share_slug
+			NULL::text AS share_slug,
+			NULL::text AS activity_type
 		FROM logs l
 		JOIN users u ON u.id=l.user_id
 		JOIN books b ON b.id=l.book_id
@@ -102,13 +103,48 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 			n.page_number,
 			n.chapter,
 			n.image_url,
-			n.share_slug
+			n.share_slug,
+			NULL::text AS activity_type
 		FROM private_notes n
 		JOIN users u ON u.id=n.user_id
 		LEFT JOIN reading_sessions rs ON rs.id=n.reading_session_id
 		JOIN books b ON b.id=COALESCE(n.book_id, rs.book_id)
 		JOIN social s ON s.following_id=n.user_id AND s.follower_id=$1
 		WHERE n.visibility IN ('followers', 'public')
+
+		UNION ALL
+
+		SELECT
+			fa.id,
+			fa.user_id AS author_id,
+			fa.created_at,
+			u.username,
+			u.avatar_url,
+			COALESCE(u.accent_color, '#163A28') AS accent_color,
+			b.id AS book_id,
+			b.title,
+			b.authors,
+			b.cover_url,
+			NULL::float8 AS rating,
+			NULL::text AS review_text,
+			false AS contains_spoilers,
+			0 AS likes_count,
+			0 AS comments_count,
+			'activity'::text AS source,
+			NULL::text AS note_type,
+			NULL::int AS page_number,
+			NULL::int AS chapter,
+			NULL::text AS image_url,
+			NULL::text AS share_slug,
+			fa.event_type AS activity_type
+		FROM friend_activities fa
+		JOIN users u ON u.id=fa.user_id
+		JOIN books b ON b.id=fa.book_id
+		JOIN social s1 ON s1.following_id=fa.user_id AND s1.follower_id=$1
+		JOIN social s2 ON s2.follower_id=fa.user_id AND s2.following_id=$1
+		WHERE (fa.event_type = 'started_book' AND COALESCE((u.privacy_settings->>'shareStartedBook')::boolean, false) = true)
+		   OR (fa.event_type = 'finished_book' AND COALESCE((u.privacy_settings->>'shareFinishedBook')::boolean, false) = true)
+		   OR (fa.event_type = 'want_to_read' AND COALESCE((u.privacy_settings->>'shareWantToRead')::boolean, false) = true)
 	) feed_entries
 	WHERE 1=1`
 
@@ -134,12 +170,12 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 		var id, authorID, username, accentColor, bookID, title, source string
 		var createdAt time.Time
 		var authors []string
-		var avatarURL, cover, review, noteType, imageURL, shareSlug *string
+		var avatarURL, cover, review, noteType, imageURL, shareSlug, activityType *string
 		var rating *float64
 		var pageNumber, chapter *int
 		var spoilers bool
 		var likes, comments int
-		if err := rows.Scan(&id, &authorID, &createdAt, &username, &avatarURL, &accentColor, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &chapter, &imageURL, &shareSlug); err != nil {
+		if err := rows.Scan(&id, &authorID, &createdAt, &username, &avatarURL, &accentColor, &bookID, &title, &authors, &cover, &rating, &review, &spoilers, &likes, &comments, &source, &noteType, &pageNumber, &chapter, &imageURL, &shareSlug, &activityType); err != nil {
 			return nil, "", err
 		}
 		spoilerProtected := false
@@ -163,6 +199,9 @@ func (r *FeedRepository) ListFollowingFeed(ctx context.Context, userID string, l
 			"containsSpoilers": spoilers,
 			"likesCount":       likes,
 			"commentsCount":    comments,
+		}
+		if activityType != nil {
+			item["activityType"] = *activityType
 		}
 		if spoilerProtected {
 			item["spoilerProtected"] = true

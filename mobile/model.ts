@@ -58,6 +58,7 @@ export type Screen =
   | "Leitor"
   | "Busca"
   | "Biblioteca"
+  | "Lista"
   | "Perfil"
   | "Resenha"
   | "Registro"

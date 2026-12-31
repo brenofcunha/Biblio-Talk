@@ -99,6 +99,9 @@ export function SettingsPage({
             ? {
                 ...r.privacy,
                 profile: r.isPublic ? "public" : "private",
+                shareStartedBook: !!r.privacy?.shareStartedBook,
+                shareFinishedBook: !!r.privacy?.shareFinishedBook,
+                shareWantToRead: !!r.privacy?.shareWantToRead,
                 showActivity: r.showActivity,
                 showNotes: r.showNotes,
                 showAnnualGoal: r.showAnnualGoal,
@@ -248,9 +251,27 @@ export function SettingsPage({
                   />
                 ))}
               </section>
+              <h3>Compartilhar com amigos</h3>
+              <section>
+                {Object.entries({
+                  shareStartedBook: "Quando começar um livro",
+                  shareFinishedBook: "Quando terminar um livro",
+                  shareWantToRead: "Quando adicionar a Quero ler",
+                }).map(([k, label]) => (
+                  <Switch
+                    key={k}
+                    label={label}
+                    value={!!data[k]}
+                    change={(v) => {
+                      M("");
+                      D({ ...data, [k]: v });
+                    }}
+                  />
+                ))}
+              </section>
               <small>
-                O compartilhamento automático de início, conclusão e Quero ler
-                só com amigos ainda não está disponível.
+                Desativado por padrão. Quando ativado, compartilha apenas com
+                amigos (seguidores mútuos) e nunca aparece no feed global.
               </small>
               <button
                 className="primary"

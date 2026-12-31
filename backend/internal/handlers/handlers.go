@@ -492,11 +492,25 @@ func (h *Handler) UpdatePrivacy(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
+	userID := c.Locals("userId").(string)
+	current, _ := h.UserRepo.GetPrivacy(ctx, userID)
 	settings := models.PrivacySettings{
 		Profile: req.Profile, Diary: req.Diary, Progress: req.Progress, Shelf: req.Shelf,
 		Notes: req.Notes, Comments: req.Comments, Lists: req.Lists, Stats: req.Stats, Favorites: req.Favorites,
+		ShareStartedBook:  current.ShareStartedBook,
+		ShareFinishedBook: current.ShareFinishedBook,
+		ShareWantToRead:   current.ShareWantToRead,
 	}
-	if err := h.Users.UpdatePrivacy(ctx, c.Locals("userId").(string), settings); err != nil {
+	if req.ShareStartedBook != nil {
+		settings.ShareStartedBook = *req.ShareStartedBook
+	}
+	if req.ShareFinishedBook != nil {
+		settings.ShareFinishedBook = *req.ShareFinishedBook
+	}
+	if req.ShareWantToRead != nil {
+		settings.ShareWantToRead = *req.ShareWantToRead
+	}
+	if err := h.Users.UpdatePrivacy(ctx, userID, settings); err != nil {
 		return userError(c, err, "Configuração de privacidade inválida")
 	}
 	return utils.Success(c, fiber.StatusOK, settings, "Privacidade atualizada")

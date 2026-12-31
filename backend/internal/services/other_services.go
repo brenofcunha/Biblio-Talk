@@ -88,6 +88,21 @@ func (s *ListService) DeleteItem(ctx context.Context, listID, userID, bookID str
 func (s *ListService) Trending(ctx context.Context, limit int) ([]map[string]interface{}, error) {
 	return s.repo.Trending(ctx, limit)
 }
+func (s *ListService) Like(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Like(ctx, listID, userID)
+}
+func (s *ListService) Unlike(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Unlike(ctx, listID, userID)
+}
+func (s *ListService) Save(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Save(ctx, listID, userID)
+}
+func (s *ListService) Unsave(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Unsave(ctx, listID, userID)
+}
+func (s *ListService) Saved(ctx context.Context, userID string) ([]map[string]interface{}, error) {
+	return s.repo.ListSaved(ctx, userID)
+}
 
 type FeedService struct{ repo *repositories.FeedRepository }
 

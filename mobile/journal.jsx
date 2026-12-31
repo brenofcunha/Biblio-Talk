@@ -1,7 +1,20 @@
 import { Requests } from "./readers";
 import { Portrait, Network, Editor } from "./social";
 import React, { useState, useEffect } from "react";
-import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
+import {
+  Flame,
+  Star,
+  BookOpen,
+  Heart,
+  Plus,
+  Check,
+  Link2,
+  Flag,
+  Pencil,
+  Lock,
+  Globe,
+  Bookmark,
+} from "lucide-react";
 import { request, getBookEditions, selectShelfEdition } from "./client";
 const codes = {
   "Quero ler": "tbr",
@@ -41,10 +54,19 @@ export function useJournal({
   page,
   stackSet,
   startReview,
+  openList,
+  notify,
 }) {
   const [remote, setRemote] = useState(null),
     [rev, bump] = useState(0),
     [problem, report] = useState("");
+  const [remoteLists, setRemoteLists] = useState([]),
+    [savedLists, setSavedLists] = useState([]),
+    [publicLists, setPublicLists] = useState([]),
+    [listPublic, setListPublic] = useState(true),
+    [listsBusy, setListsBusy] = useState(false),
+    [listsErr, setListsErr] = useState(""),
+    [listsRev, bumpLists] = useState(0);
   useEffect(() => {
     setRemote(null);
     report("");
@@ -91,6 +113,70 @@ export function useJournal({
     [start, startAt] = useState(0),
     [elapsed, time] = useState(0),
     [now, clock] = useState(Date.now());
+  useEffect(() => {
+    if (page !== "Biblioteca" && page !== "Livro") return;
+    if (page === "Biblioteca" && section !== "Listas") return;
+    let live = true;
+    setListsErr("");
+    if (page === "Biblioteca" && section === "Listas") {
+      request("/lists/trending?limit=12")
+        .then((rows) => {
+          if (live && Array.isArray(rows)) setPublicLists(rows);
+        })
+        .catch(() => {});
+    }
+    if (!user) {
+      setRemoteLists([]);
+      setSavedLists([]);
+      return;
+    }
+    setListsBusy(true);
+    Promise.allSettled([
+      request("/lists/"),
+      page === "Biblioteca" && section === "Listas"
+        ? request("/lists/saved")
+        : Promise.resolve(null),
+    ])
+      .then(async ([mineRes, savedRes]) => {
+        if (!live) return;
+        if (savedRes.status === "fulfilled" && Array.isArray(savedRes.value)) {
+          setSavedLists(savedRes.value);
+        }
+        if (mineRes.status === "fulfilled" && Array.isArray(mineRes.value)) {
+          const base = mineRes.value;
+          const detailed = await Promise.all(
+            base.slice(0, 20).map(async (l) => {
+              try {
+                const detail = await request(
+                  "/lists/" + encodeURIComponent(l.id),
+                );
+                return {
+                  ...l,
+                  items: (detail?.items || [])
+                    .map((it) => it.book)
+                    .filter(Boolean),
+                  likesCount: detail?.likesCount || 0,
+                  savesCount: detail?.savesCount || 0,
+                };
+              } catch {
+                return { ...l, items: [] };
+              }
+            }),
+          );
+          if (live) setRemoteLists(detailed);
+        } else if (mineRes.status === "rejected") {
+          setListsErr(
+            mineRes.reason?.message || "Não foi possível carregar suas listas.",
+          );
+        }
+      })
+      .finally(() => {
+        if (live) setListsBusy(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [user, page, section, listsRev]);
   const {
     events = [],
     notes = [],
@@ -207,6 +293,7 @@ export function useJournal({
     let t = setInterval(() => clock(Date.now()), 1000);
     return () => clearInterval(t);
   }, [start]);
+  const [openRev, bumpOpen] = useState(0);
   const selectedId = selected?.id;
   useEffect(() => {
     if (!selectedId) return;
@@ -240,7 +327,7 @@ export function useJournal({
         if (!ac.signal.aborted) setEditionsLoading(false);
       });
     return () => ac.abort();
-  }, [selectedId]);
+  }, [selectedId, openRev, user]);
   function open(b) {
     if (!b?.id) return;
     pick(b);
@@ -250,6 +337,7 @@ export function useJournal({
     err("");
     write("");
     N("");
+    bumpOpen((v) => v + 1);
     go("Livro");
   }
   const [account, cache] = useState({}),
@@ -741,6 +829,72 @@ export function useJournal({
       </>
     );
   };
+  async function copyListLink(listId) {
+    const url =
+      (typeof window !== "undefined" ? window.location.origin : "") +
+      "/lists/" +
+      encodeURIComponent(listId);
+    try {
+      await navigator?.clipboard?.writeText(url);
+      if (notify) notify("Link da lista copiado!");
+    } catch {
+      if (notify) notify("Link da lista: " + url);
+    }
+  }
+  async function toggleRemoteListItem(list, b) {
+    if (!user || !list?.id || !b?.id || b.id.startsWith("demo-") || listsBusy)
+      return;
+    const has = (list.items || []).some((i) => i.id === b.id);
+    setListsBusy(true);
+    setListsErr("");
+    try {
+      await request("/lists/" + encodeURIComponent(list.id) + "/items", {
+        method: has ? "DELETE" : "POST",
+        body: JSON.stringify(
+          has
+            ? { bookId: b.id }
+            : { bookId: b.id, position: (list.items || []).length },
+        ),
+      });
+      bumpLists((v) => v + 1);
+      if (notify)
+        notify(
+          has
+            ? "Livro removido de " + list.title
+            : "Livro adicionado a " + list.title,
+        );
+    } catch (e) {
+      setListsErr(e.message || "Não foi possível atualizar a lista.");
+    } finally {
+      setListsBusy(false);
+    }
+  }
+  async function toggleRemoteListPrivacy(list) {
+    if (!user || !list?.id || listsBusy) return;
+    setListsBusy(true);
+    setListsErr("");
+    try {
+      await request("/lists/" + encodeURIComponent(list.id), {
+        method: "PUT",
+        body: JSON.stringify({
+          title: list.title,
+          description: list.description || null,
+          isPrivate: !list.isPrivate,
+        }),
+      });
+      bumpLists((v) => v + 1);
+      if (notify)
+        notify(
+          list.isPrivate
+            ? "Lista agora é pública e pode ser compartilhada."
+            : "Lista agora é privada.",
+        );
+    } catch (e) {
+      setListsErr(e.message || "Não foi possível alterar a privacidade.");
+    } finally {
+      setListsBusy(false);
+    }
+  }
   const create = (b) => (
     <>
       <input
@@ -748,21 +902,76 @@ export function useJournal({
         placeholder="Nome da nova lista"
         onChange={(e) => N(e.target.value)}
       />
+      {user && (
+        <label className="horizontal" style={{ gap: 8 }}>
+          <input
+            type="checkbox"
+            style={{ width: "auto" }}
+            checked={listPublic}
+            onChange={(e) => setListPublic(e.target.checked)}
+          />
+          <small>Lista pública (compartilhável por link)</small>
+        </label>
+      )}
+      {listsErr && <small role="alert">{listsErr}</small>}
       <button
-        disabled={!name.trim()}
-        onClick={() => {
+        disabled={!name.trim() || listsBusy}
+        onClick={async () => {
+          const clean = name.trim();
+          if (!clean) return;
+          if (user) {
+            if (
+              clean === "Quero ler" ||
+              remoteLists.some(
+                (l) => l.title?.toLowerCase() === clean.toLowerCase(),
+              )
+            )
+              return alert("Já existe uma lista com esse nome.");
+            setListsBusy(true);
+            setListsErr("");
+            try {
+              const created = await request("/lists/", {
+                method: "POST",
+                body: JSON.stringify({
+                  title: clean,
+                  isPrivate: !listPublic,
+                }),
+              });
+              if (created?.id && b && !b.id.startsWith("demo-")) {
+                await request(
+                  "/lists/" + encodeURIComponent(created.id) + "/items",
+                  {
+                    method: "POST",
+                    body: JSON.stringify({ bookId: b.id, position: 0 }),
+                  },
+                );
+              }
+              N("");
+              bumpLists((v) => v + 1);
+              if (notify) notify("Lista criada!");
+            } catch (e) {
+              setListsErr(e.message || "Não foi possível criar a lista.");
+            } finally {
+              setListsBusy(false);
+            }
+            return;
+          }
           if (
-            name.trim() === "Quero ler" ||
-            lists.some((l) => l.name === name.trim())
+            clean === "Quero ler" ||
+            lists.some((l) => l.name === clean)
           )
             return alert("Já existe uma lista com esse nome.");
           save({
-            lists: [{ name: name.trim(), items: b ? [b] : [] }, ...lists],
+            lists: [{ name: clean, items: b ? [b] : [] }, ...lists],
           });
           N("");
         }}
       >
-        {b ? "Criar lista com este livro" : "Criar lista"}
+        {listsBusy
+          ? "Salvando…"
+          : b
+            ? "Criar lista com este livro"
+            : "Criar lista"}
       </button>
     </>
   );
@@ -1116,51 +1325,104 @@ export function useJournal({
             </details>
           )}
           {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
-          {reviews.map((r, i) => (
-            <section key={r.id || i} className="review">
-              <div className="byline">
-                <strong>{r.user?.username || r.username || "Leitor"}</strong>
-                {r.rating > 0 && (
-                  <strong>{String(r.rating).replace(".", ",")} ★</strong>
+          {reviews.map((r, i) => {
+            const isOwn =
+              !!user &&
+              (r.userId === user.id ||
+                r.username === user.username ||
+                r.user?.username === user.username);
+            return (
+              <section key={r.id || i} className="review">
+                <div className="byline">
+                  <strong>{r.user?.username || r.username || "Leitor"}</strong>
+                  {r.rating > 0 && (
+                    <strong>{String(r.rating).replace(".", ",")} ★</strong>
+                  )}
+                </div>
+                {r.containsSpoilers && !s.revealSpoilers ? (
+                  <details>
+                    <summary>Revelar spoiler</summary>
+                    {r.reviewText}
+                  </details>
+                ) : (
+                  <div>{r.reviewText}</div>
                 )}
-              </div>
-              {r.containsSpoilers && !s.revealSpoilers ? (
-                <details>
-                  <summary>Revelar spoiler</summary>
-                  {r.reviewText}
-                </details>
-              ) : (
-                <div>{r.reviewText}</div>
-              )}
-              <ReviewLike
-                key={r.id || i}
-                review={r}
-                user={user}
-                enter={() => go("Acesso")}
-              />
-            </section>
-          ))}
+                <div
+                  className="horizontal"
+                  style={{ flexWrap: "wrap", justifyContent: "space-between" }}
+                >
+                  <ReviewLike
+                    key={r.id || i}
+                    review={r}
+                    user={user}
+                    enter={() => go("Acesso")}
+                  />
+                  <div className="horizontal" style={{ gap: 8 }}>
+                    {isOwn && (
+                      <button
+                        className="plain"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          fontSize: 13,
+                          color: "var(--green)",
+                          minHeight: 36,
+                        }}
+                        onClick={() => startReview(b, r)}
+                      >
+                        <Pencil size={14} /> Editar
+                      </button>
+                    )}
+                    {r.id && (
+                      <ReviewReport
+                        targetType="log"
+                        targetId={r.id}
+                        user={user}
+                        enter={() => go("Acesso")}
+                      />
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })}
           <details>
             <summary>Listas e anotações</summary>
             <div className="grow">
               <details>
                 <summary>Adicionar a uma lista</summary>
                 <section>
-                  {lists.map((l) => (
-                    <button
-                      key={l.name}
-                      onClick={() =>
-                        save({
-                          lists: lists.map((x) =>
-                            x === l ? { ...x, items: toggle(x.items, b) } : x,
-                          ),
-                        })
-                      }
-                    >
-                      {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
-                      {l.name}
-                    </button>
-                  ))}
+                  {user
+                    ? remoteLists.map((l) => (
+                        <button
+                          key={l.id}
+                          disabled={listsBusy}
+                          onClick={() => toggleRemoteListItem(l, b)}
+                        >
+                          {(l.items || []).some((i) => i.id === b.id)
+                            ? "✓ "
+                            : "＋ "}
+                          {l.title} {l.isPrivate ? "(Privada)" : "(Pública)"}
+                        </button>
+                      ))
+                    : lists.map((l) => (
+                        <button
+                          key={l.name}
+                          onClick={() =>
+                            save({
+                              lists: lists.map((x) =>
+                                x === l
+                                  ? { ...x, items: toggle(x.items, b) }
+                                  : x,
+                              ),
+                            })
+                          }
+                        >
+                          {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
+                          {l.name}
+                        </button>
+                      ))}
                   {create(b)}
                 </section>
               </details>
@@ -1253,29 +1515,160 @@ export function useJournal({
           )}
           {section === "Listas" && (
             <>
-              {lists.map((l) => (
-                <section key={l.name}>
-                  <h3>
-                    {l.name} · {l.items.length}
-                  </h3>
-                  {l.items.map((b) => (
-                    <div key={b.id} style={{ display: "grid", gap: 3 }}>
-                      {book(b)}
-                      <RemoveBook
-                        book={b}
-                        name={l.name}
-                        remove={() =>
-                          save({ lists: removeFromList(lists, l, b.id) })
-                        }
-                      />
-                    </div>
-                  ))}
-                  {!l.items.length && (
-                    <small>Adicione livros pela página da obra.</small>
+              {user ? (
+                <>
+                  <h3>Minhas listas</h3>
+                  {listsBusy && !remoteLists.length && (
+                    <small>Carregando listas…</small>
                   )}
-                </section>
-              ))}
-              {create(null)}
+                  {remoteLists.map((l) => (
+                    <section key={l.id}>
+                      <div className="ends">
+                        <h3>
+                          {l.title} · {(l.items || []).length}
+                        </h3>
+                        <small
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          {l.isPrivate ? (
+                            <>
+                              <Lock size={13} /> Privada
+                            </>
+                          ) : (
+                            <>
+                              <Globe size={13} /> Pública
+                            </>
+                          )}
+                        </small>
+                      </div>
+                      <div className="chips">
+                        {openList && (
+                          <button onClick={() => openList(l.id)}>
+                            Abrir lista
+                          </button>
+                        )}
+                        {!l.isPrivate && (
+                          <button
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                            onClick={() => copyListLink(l.id)}
+                          >
+                            <Link2 size={14} /> Copiar link
+                          </button>
+                        )}
+                        <button
+                          disabled={listsBusy}
+                          onClick={() => toggleRemoteListPrivacy(l)}
+                        >
+                          {l.isPrivate ? "Tornar pública" : "Tornar privada"}
+                        </button>
+                      </div>
+                      {(l.items || []).map((b) => (
+                        <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                          {book(b)}
+                          <RemoveBook
+                            book={b}
+                            name={l.title}
+                            disabled={listsBusy}
+                            remove={() => toggleRemoteListItem(l, b)}
+                          />
+                        </div>
+                      ))}
+                      {!(l.items || []).length && (
+                        <small>Adicione livros pela página da obra.</small>
+                      )}
+                    </section>
+                  ))}
+                  {!listsBusy && !remoteLists.length && (
+                    <small>Você ainda não criou listas personalizadas.</small>
+                  )}
+                  {create(null)}
+                  <h3>Listas salvas</h3>
+                  {savedLists.length ? (
+                    savedLists.map((sl) => (
+                      <section key={sl.id}>
+                        <div className="ends">
+                          <h3>{sl.title}</h3>
+                          <small>@{sl.ownerHandle}</small>
+                        </div>
+                        <small>
+                          {sl.booksCount || 0} livros · {sl.likesCount || 0}{" "}
+                          curtidas · {sl.savesCount || 0} salvamentos
+                        </small>
+                        {openList && (
+                          <button onClick={() => openList(sl.id)}>
+                            Abrir lista
+                          </button>
+                        )}
+                      </section>
+                    ))
+                  ) : (
+                    <small>
+                      Salve listas públicas de outros leitores para acessá-las
+                      aqui.
+                    </small>
+                  )}
+                </>
+              ) : (
+                <>
+                  {lists.map((l) => (
+                    <section key={l.name}>
+                      <h3>
+                        {l.name} · {l.items.length}
+                      </h3>
+                      {l.items.map((b) => (
+                        <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                          {book(b)}
+                          <RemoveBook
+                            book={b}
+                            name={l.name}
+                            remove={() =>
+                              save({ lists: removeFromList(lists, l, b.id) })
+                            }
+                          />
+                        </div>
+                      ))}
+                      {!l.items.length && (
+                        <small>Adicione livros pela página da obra.</small>
+                      )}
+                    </section>
+                  ))}
+                  {create(null)}
+                  <small>
+                    Entre na sua conta para sincronizar e compartilhar suas
+                    listas por link.
+                  </small>
+                </>
+              )}
+              {!!publicLists.length && (
+                <>
+                  <h3>Explorar listas públicas</h3>
+                  {publicLists.map((pl) => (
+                    <section key={pl.id}>
+                      <div className="ends">
+                        <h3>{pl.title}</h3>
+                        <small>@{pl.ownerHandle}</small>
+                      </div>
+                      <small>
+                        {pl.booksCount || 0} livros · {pl.likesCount || 0}{" "}
+                        curtidas · {pl.savesCount || 0} salvamentos
+                      </small>
+                      {openList && (
+                        <button onClick={() => openList(pl.id)}>
+                          Abrir lista
+                        </button>
+                      )}
+                    </section>
+                  ))}
+                </>
+              )}
             </>
           )}
           {section === "Diário" &&
@@ -1634,5 +2027,75 @@ function RemoveBook({ book, name, disabled = false, remove }) {
     >
       Remover
     </button>
+  );
+}
+function ReviewReport({ targetType, targetId, user, enter }) {
+  const [open, setOpen] = useState(false),
+    [reason, setReason] = useState("spoiler"),
+    [busy, setBusy] = useState(false),
+    [done, setDone] = useState("");
+  async function submit() {
+    if (!user) return enter();
+    if (busy) return;
+    setBusy(true);
+    try {
+      await request("/reports", {
+        method: "POST",
+        body: JSON.stringify({ targetType, targetId, reason }),
+      });
+      setDone("Denúncia enviada.");
+      setOpen(false);
+    } catch (e) {
+      setDone(e.message || "Falha ao denunciar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (done) return <small role="status">{done}</small>;
+  if (!open)
+    return (
+      <button
+        className="plain"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 5,
+          fontSize: 13,
+          color: "var(--sub)",
+          minHeight: 36,
+        }}
+        onClick={() => (!user ? enter() : setOpen(true))}
+      >
+        <Flag size={14} /> Denunciar
+      </button>
+    );
+  return (
+    <div style={{ width: "100%", display: "grid", gap: 8, marginTop: 6 }}>
+      <small>Motivo da denúncia:</small>
+      <div className="chips">
+        {[
+          ["spoiler", "Spoiler sem aviso"],
+          ["abuse", "Abuso"],
+          ["spam", "Spam"],
+          ["other", "Outro"],
+        ].map(([k, label]) => (
+          <button
+            key={k}
+            aria-pressed={reason === k}
+            onClick={() => setReason(k)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="chips">
+        <button className="primary" disabled={busy} onClick={submit}>
+          {busy ? "Enviando…" : "Enviar denúncia"}
+        </button>
+        <button disabled={busy} onClick={() => setOpen(false)}>
+          Cancelar
+        </button>
+      </div>
+    </div>
   );
 }

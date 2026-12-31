@@ -63,15 +63,25 @@ type UpdateProfileRequest struct {
 }
 
 type UpdatePrivacyRequest struct {
-	Profile   string `json:"profile"`
-	Diary     string `json:"diary"`
-	Progress  string `json:"progress"`
-	Shelf     string `json:"shelf"`
-	Notes     string `json:"notes"`
-	Comments  string `json:"comments"`
-	Lists     string `json:"lists"`
-	Stats     string `json:"stats"`
-	Favorites string `json:"favorites"`
+	Profile           string `json:"profile"`
+	Diary             string `json:"diary"`
+	Progress          string `json:"progress"`
+	Shelf             string `json:"shelf"`
+	Notes             string `json:"notes"`
+	Comments          string `json:"comments"`
+	Lists             string `json:"lists"`
+	Stats             string `json:"stats"`
+	Favorites         string `json:"favorites"`
+	ShareStartedBook  *bool  `json:"shareStartedBook,omitempty"`
+	ShareFinishedBook *bool  `json:"shareFinishedBook,omitempty"`
+	ShareWantToRead   *bool  `json:"shareWantToRead,omitempty"`
+}
+
+type CreateContentReportRequest struct {
+	TargetType string  `json:"targetType"`
+	TargetID   string  `json:"targetId"`
+	Reason     string  `json:"reason"`
+	Details    *string `json:"details,omitempty"`
 }
 
 type UpdateFavoritesRequest struct {

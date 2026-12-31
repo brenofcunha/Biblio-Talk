@@ -25,15 +25,18 @@ type User struct {
 }
 
 type PrivacySettings struct {
-	Profile   string `json:"profile"`
-	Diary     string `json:"diary"`
-	Progress  string `json:"progress"`
-	Shelf     string `json:"shelf"`
-	Notes     string `json:"notes"`
-	Comments  string `json:"comments"`
-	Lists     string `json:"lists"`
-	Stats     string `json:"stats"`
-	Favorites string `json:"favorites"`
+	Profile           string `json:"profile"`
+	Diary             string `json:"diary"`
+	Progress          string `json:"progress"`
+	Shelf             string `json:"shelf"`
+	Notes             string `json:"notes"`
+	Comments          string `json:"comments"`
+	Lists             string `json:"lists"`
+	Stats             string `json:"stats"`
+	Favorites         string `json:"favorites"`
+	ShareStartedBook  bool   `json:"shareStartedBook"`
+	ShareFinishedBook bool   `json:"shareFinishedBook"`
+	ShareWantToRead   bool   `json:"shareWantToRead"`
 }
 
 type Consent struct {
