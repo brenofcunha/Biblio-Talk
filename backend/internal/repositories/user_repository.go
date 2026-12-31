@@ -247,12 +247,32 @@ func (r *UserRepository) UpdatePrivacy(ctx context.Context, userID string, setti
 }
 
 func (r *UserRepository) CanView(ctx context.Context, username, resource string) (bool, error) {
-	var visibility string
+	return r.CanViewForViewer(ctx, "", username, resource)
+}
+
+func (r *UserRepository) CanViewForViewer(ctx context.Context, viewerID, username, resource string) (bool, error) {
+	var targetID, visibility string
+	var isPublic bool
 	err := r.DB.QueryRow(ctx, `
-		SELECT COALESCE(privacy_settings->>$2, 'private')
+		SELECT id, is_public, COALESCE(privacy_settings->>$2, 'private')
 		FROM users WHERE lower(username)=lower($1)
-	`, username, resource).Scan(&visibility)
-	return visibility == "public", err
+	`, username, resource).Scan(&targetID, &isPublic, &visibility)
+	if err != nil {
+		return false, err
+	}
+	if viewerID != "" && viewerID == targetID {
+		return true, nil
+	}
+	if visibility != "public" {
+		return false, nil
+	}
+	if isPublic {
+		return true, nil
+	}
+	if viewerID == "" {
+		return false, nil
+	}
+	return r.IsFollowing(ctx, viewerID, targetID)
 }
 
 func (r *UserRepository) CanViewByID(ctx context.Context, userID, resource string) (bool, error) {
@@ -684,11 +704,45 @@ func (r *UserRepository) ListCommonShelfBooks(ctx context.Context, viewerID, tar
 	return out, rows.Err()
 }
 
-func (r *UserRepository) ListVisibleUserNotes(ctx context.Context, targetUserID string, includeFollowersOnly bool, limit int) ([]map[string]interface{}, error) {
+func (r *UserRepository) isProfileNoteSpoilerBlocked(ctx context.Context, viewerID, authorID string, bookID *string, chapter, pageNumber *int, containsSpoilers bool) bool {
+	if viewerID != "" && viewerID == authorID {
+		return false
+	}
+	hasPosition := (chapter != nil && *chapter > 0) || (pageNumber != nil && *pageNumber > 0)
+	if !hasPosition && !containsSpoilers {
+		return false
+	}
+	if viewerID == "" || bookID == nil || *bookID == "" {
+		return true
+	}
+	var hasFinished bool
+	_ = r.DB.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM shelves WHERE user_id=$1 AND book_id=$2 AND status IN ('read','rereading'))
+		    OR EXISTS(SELECT 1 FROM reading_sessions WHERE user_id=$1 AND book_id=$2 AND status IN ('read','rereading'))
+	`, viewerID, *bookID).Scan(&hasFinished)
+	if hasFinished {
+		return false
+	}
+	var maxPage, maxCompletedChapter int
+	_ = r.DB.QueryRow(ctx, `
+		SELECT COALESCE(MAX(current_page), 0), COALESCE(MAX(completed_chapter), 0)
+		FROM reading_sessions
+		WHERE user_id=$1 AND book_id=$2
+	`, viewerID, *bookID).Scan(&maxPage, &maxCompletedChapter)
+	if chapter != nil && *chapter > 0 {
+		return maxCompletedChapter < *chapter
+	}
+	if pageNumber != nil && *pageNumber > 0 {
+		return maxPage < *pageNumber
+	}
+	return containsSpoilers
+}
+
+func (r *UserRepository) ListVisibleUserNotes(ctx context.Context, viewerID, targetUserID string, includeFollowersOnly bool, limit int) ([]map[string]interface{}, error) {
 	rows, err := r.DB.Query(ctx, `
 		SELECT
-			n.id, n.book_id, COALESCE(b.title, 'Nota avulsa'), COALESCE(b.authors, '{}'::text[]), b.cover_url,
-			n.note_type, n.page_number, n.image_url, n.visibility, n.share_slug, n.content,
+			n.id, COALESCE(n.book_id, rs.book_id) AS resolved_book_id, COALESCE(b.title, 'Nota avulsa'), COALESCE(b.authors, '{}'::text[]), b.cover_url,
+			n.note_type, n.page_number, n.chapter, n.contains_spoilers, n.image_url, n.visibility, n.share_slug, n.content,
 			COALESCE(n.published_at, n.created_at) AS created_at,
 			(SELECT count(*)::int FROM note_likes nl WHERE nl.note_id = n.id) AS likes_count,
 			(SELECT count(*)::int FROM note_comments nc WHERE nc.note_id = n.id AND nc.deleted_at IS NULL) AS comments_count
@@ -709,18 +763,26 @@ func (r *UserRepository) ListVisibleUserNotes(ctx context.Context, targetUserID 
 		var id, bookTitle, noteType, visibility, content string
 		var bookID, coverURL, imageURL, shareSlug *string
 		var authors []string
-		var pageNumber *int
+		var pageNumber, chapter *int
+		var containsSpoilers bool
 		var createdAt time.Time
 		var likesCount, commentsCount int
-		if err := rows.Scan(&id, &bookID, &bookTitle, &authors, &coverURL, &noteType, &pageNumber, &imageURL, &visibility, &shareSlug, &content, &createdAt, &likesCount, &commentsCount); err != nil {
+		if err := rows.Scan(&id, &bookID, &bookTitle, &authors, &coverURL, &noteType, &pageNumber, &chapter, &containsSpoilers, &imageURL, &visibility, &shareSlug, &content, &createdAt, &likesCount, &commentsCount); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]interface{}{
+		item := map[string]interface{}{
 			"id": id, "bookId": bookID, "bookTitle": bookTitle, "bookAuthors": authors, "bookCoverUrl": coverURL,
-			"noteType": noteType, "pageNumber": pageNumber, "imageUrl": imageURL,
-			"visibility": visibility, "shareSlug": shareSlug, "content": content,
+			"noteType": noteType, "pageNumber": pageNumber, "chapter": chapter, "containsSpoilers": containsSpoilers,
+			"imageUrl": imageURL, "visibility": visibility, "shareSlug": shareSlug, "content": content,
 			"createdAt": createdAt, "likesCount": likesCount, "commentsCount": commentsCount,
-		})
+		}
+		if r.isProfileNoteSpoilerBlocked(ctx, viewerID, targetUserID, bookID, chapter, pageNumber, containsSpoilers) {
+			item["content"] = ""
+			item["imageUrl"] = nil
+			item["spoilerProtected"] = true
+			item["spoilerWarning"] = buildNoteSpoilerWarning(chapter, pageNumber)
+		}
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }

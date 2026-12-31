@@ -37,6 +37,9 @@ func (r *ShelfRepository) UpsertWithEdition(ctx context.Context, userID, bookID,
 		}
 		validEditionID = &eid
 	}
+	var prevStatus string
+	_ = r.DB.QueryRow(ctx, `SELECT status FROM shelves WHERE user_id = $1 AND book_id = $2`, userID, bookID).Scan(&prevStatus)
+
 	q := `
 		INSERT INTO shelves (id, user_id, book_id, status, edition_id)
 		VALUES ($1, $2, $3, $4, $5)
@@ -45,8 +48,33 @@ func (r *ShelfRepository) UpsertWithEdition(ctx context.Context, userID, bookID,
 		    edition_id = COALESCE(EXCLUDED.edition_id, shelves.edition_id),
 		    updated_at = now()
 	`
-	_, err := r.DB.Exec(ctx, q, uuid.NewString(), userID, bookID, status, validEditionID)
-	return err
+	if _, err := r.DB.Exec(ctx, q, uuid.NewString(), userID, bookID, status, validEditionID); err != nil {
+		return err
+	}
+
+	if prevStatus != status {
+		eventType := ""
+		privacyKey := ""
+		switch status {
+		case "reading", "rereading":
+			eventType = "started_book"
+			privacyKey = "shareStartedBook"
+		case "read":
+			eventType = "finished_book"
+			privacyKey = "shareFinishedBook"
+		case "tbr":
+			eventType = "want_to_read"
+			privacyKey = "shareWantToRead"
+		}
+		if eventType != "" {
+			var enabled bool
+			_ = r.DB.QueryRow(ctx, `SELECT COALESCE((privacy_settings->>$2)::boolean, false) FROM users WHERE id = $1`, userID, privacyKey).Scan(&enabled)
+			if enabled {
+				_, _ = r.DB.Exec(ctx, `INSERT INTO friend_activities (user_id, book_id, event_type) VALUES ($1, $2, $3)`, userID, bookID, eventType)
+			}
+		}
+	}
+	return nil
 }
 
 func (r *ShelfRepository) UpdateEdition(ctx context.Context, userID, bookID, editionID string) (*models.BookEdition, error) {

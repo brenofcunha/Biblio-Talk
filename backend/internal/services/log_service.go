@@ -46,7 +46,7 @@ func parseReadDate(readDate *string) (*time.Time, error) {
 	return &t, nil
 }
 
-func (s *LogService) Create(ctx context.Context, userID, username string, req models.Log, readDate *string) (*models.Log, error) {
+func (s *LogService) Create(ctx context.Context, userID, username string, req models.Log, readDate *string, isPrivateOpt *bool) (*models.Log, error) {
 	if !validateRating(req.Rating) {
 		return nil, errors.New("rating deve ser entre 0.5 e 5.0 com passos de 0.5")
 	}
@@ -54,6 +54,36 @@ func (s *LogService) Create(ctx context.Context, userID, username string, req mo
 	if err != nil {
 		return nil, err
 	}
+
+	// Regra P0-04: recusar voto para primeira leitura em Quero ler, Lendo ou Pausado.
+	var currentShelfStatus string
+	err = s.db.QueryRow(ctx, `SELECT status FROM shelves WHERE user_id = $1 AND book_id = $2`, userID, req.BookID).Scan(&currentShelfStatus)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil && (currentShelfStatus == "tbr" || currentShelfStatus == "reading" || currentShelfStatus == "paused") {
+		var hasPriorCompleted bool
+		if qErr := s.db.QueryRow(ctx, `
+			SELECT EXISTS(SELECT 1 FROM logs WHERE user_id = $1 AND book_id = $2)
+			    OR EXISTS(SELECT 1 FROM reading_sessions WHERE user_id = $1 AND book_id = $2 AND status = 'read')
+		`, userID, req.BookID).Scan(&hasPriorCompleted); qErr != nil {
+			return nil, qErr
+		}
+		if !hasPriorCompleted {
+			return nil, errors.New("só é possível avaliar uma obra com status Lido, Abandonado ou Relendo")
+		}
+	}
+
+	if isPrivateOpt != nil {
+		req.IsPrivate = *isPrivateOpt
+	} else {
+		diaryPublic, pErr := s.users.CanViewByID(ctx, userID, "diary")
+		if pErr != nil {
+			return nil, pErr
+		}
+		req.IsPrivate = !diaryPublic
+	}
+
 	req.UserID = userID
 	req.ReadDate = rd
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
@@ -65,7 +95,18 @@ func (s *LogService) Create(ctx context.Context, userID, username string, req mo
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO shelves (id,user_id,book_id,status) VALUES (gen_random_uuid(),$1,$2,'read') ON CONFLICT (user_id,book_id) DO UPDATE SET status='read',updated_at=now()`, userID, req.BookID); err != nil {
+	// Regra P0-04: avaliar um livro Abandonado preserva o status 'abandoned' na estante.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO shelves (id, user_id, book_id, status)
+		VALUES (gen_random_uuid(), $1, $2, 'read')
+		ON CONFLICT (user_id, book_id) DO UPDATE
+		SET status = CASE
+		        WHEN shelves.status = 'abandoned' THEN 'abandoned'
+		        WHEN shelves.status = 'rereading' AND NOT $3 THEN 'rereading'
+		        ELSE 'read'
+		    END,
+		    updated_at = now()
+	`, userID, req.BookID, req.IsReread); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -91,17 +132,13 @@ func (s *LogService) ensureDiaryPublic(ctx context.Context, logID string) error 
 	if err != nil {
 		return err
 	}
-	isPublic, err := s.users.CanViewByID(ctx, log.UserID, "diary")
-	if err != nil {
-		return err
+	if !log.IsPrivate {
+		return nil
 	}
-	if !isPublic {
-		return pgx.ErrNoRows
-	}
-	return nil
+	return pgx.ErrNoRows
 }
 
-func (s *LogService) Update(ctx context.Context, userID, username, logID string, req models.Log, readDate *string) error {
+func (s *LogService) Update(ctx context.Context, userID, username, logID string, req models.Log, readDate *string, isPrivateOpt *bool) error {
 	current, err := s.logs.GetByID(ctx, logID)
 	if err != nil {
 		return err
@@ -119,7 +156,7 @@ func (s *LogService) Update(ctx context.Context, userID, username, logID string,
 	if req.ReviewText != nil && len(*req.ReviewText) > 4000 {
 		return errors.New("reviewText excede o limite de 4000 caracteres")
 	}
-	if err := s.logs.Update(ctx, logID, req.Rating, req.ReviewText, rd, req.IsReread, req.ContainsSpoilers); err != nil {
+	if err := s.logs.Update(ctx, logID, req.Rating, req.ReviewText, rd, req.IsReread, req.ContainsSpoilers, isPrivateOpt); err != nil {
 		return err
 	}
 	s.worker.Enqueue(async.StatsJob{UserID: userID, Username: username, Year: time.Now().Year()})

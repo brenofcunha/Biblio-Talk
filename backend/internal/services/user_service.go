@@ -154,7 +154,7 @@ func (s *UserService) GetPublicProfileForViewer(ctx context.Context, viewerID, u
 	}
 
 	if user.ShowNotes || isOwner {
-		if notes, err := s.users.ListVisibleUserNotes(ctx, user.ID, isFollowing || isOwner, 50); err == nil {
+		if notes, err := s.users.ListVisibleUserNotes(ctx, viewerID, user.ID, isFollowing || isOwner, 50); err == nil {
 			profile["publicNotes"] = notes
 		} else {
 			profile["publicNotes"] = []map[string]interface{}{}
@@ -314,11 +314,11 @@ func (s *UserService) UpdatePrivacy(ctx context.Context, userID string, settings
 }
 
 func (s *UserService) CanView(ctx context.Context, username, resource string) (bool, error) {
-	profileVisible, err := s.users.CanView(ctx, username, "profile")
-	if err != nil || !profileVisible {
-		return profileVisible, err
-	}
-	return s.users.CanView(ctx, username, resource)
+	return s.CanViewForViewer(ctx, "", username, resource)
+}
+
+func (s *UserService) CanViewForViewer(ctx context.Context, viewerID, username, resource string) (bool, error) {
+	return s.users.CanViewForViewer(ctx, viewerID, username, resource)
 }
 
 func (s *UserService) CanViewByID(ctx context.Context, userID, resource string) (bool, error) {

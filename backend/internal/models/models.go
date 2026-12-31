@@ -30,15 +30,18 @@ type User struct {
 }
 
 type PrivacySettings struct {
-	Profile   string `json:"profile"`
-	Diary     string `json:"diary"`
-	Progress  string `json:"progress"`
-	Shelf     string `json:"shelf"`
-	Notes     string `json:"notes"`
-	Comments  string `json:"comments"`
-	Lists     string `json:"lists"`
-	Stats     string `json:"stats"`
-	Favorites string `json:"favorites"`
+	Profile           string `json:"profile"`
+	Diary             string `json:"diary"`
+	Progress          string `json:"progress"`
+	Shelf             string `json:"shelf"`
+	Notes             string `json:"notes"`
+	Comments          string `json:"comments"`
+	Lists             string `json:"lists"`
+	Stats             string `json:"stats"`
+	Favorites         string `json:"favorites"`
+	ShareStartedBook  bool   `json:"shareStartedBook"`
+	ShareFinishedBook bool   `json:"shareFinishedBook"`
+	ShareWantToRead   bool   `json:"shareWantToRead"`
 }
 
 type Consent struct {
@@ -111,34 +114,39 @@ type Log struct {
 	ReadDate         *time.Time `json:"readDate" db:"read_date"`
 	IsReread         bool       `json:"isReread" db:"is_reread"`
 	ContainsSpoilers bool       `json:"containsSpoilers" db:"contains_spoilers"`
+	IsPrivate        bool       `json:"isPrivate" db:"is_private"`
 	LikesCount       int        `json:"likesCount" db:"likes_count"`
 	CreatedAt        time.Time  `json:"createdAt" db:"created_at"`
 }
 
 type ReadingSession struct {
-	ID              string     `json:"id" db:"id"`
-	UserID          string     `json:"userId" db:"user_id"`
-	BookID          string     `json:"bookId" db:"book_id"`
-	Status          string     `json:"status" db:"status"`
-	CurrentPage     int        `json:"currentPage" db:"current_page"`
-	TotalPages      *int       `json:"totalPages" db:"total_pages"`
-	ProgressPercent *float64   `json:"progressPercent,omitempty" db:"-"`
-	StartedAt       *time.Time `json:"startedAt" db:"started_at"`
-	FinishedAt      *time.Time `json:"finishedAt" db:"finished_at"`
-	IsReread        bool       `json:"isReread" db:"is_reread"`
-	CreatedAt       time.Time  `json:"createdAt" db:"created_at"`
-	UpdatedAt       time.Time  `json:"updatedAt" db:"updated_at"`
+	ID               string     `json:"id" db:"id"`
+	UserID           string     `json:"userId" db:"user_id"`
+	BookID           string     `json:"bookId" db:"book_id"`
+	Status           string     `json:"status" db:"status"`
+	CurrentPage      int        `json:"currentPage" db:"current_page"`
+	TotalPages       *int       `json:"totalPages" db:"total_pages"`
+	CurrentChapter   *int       `json:"currentChapter,omitempty" db:"current_chapter"`
+	CompletedChapter *int       `json:"completedChapter,omitempty" db:"completed_chapter"`
+	ProgressPercent  *float64   `json:"progressPercent,omitempty" db:"-"`
+	StartedAt        *time.Time `json:"startedAt" db:"started_at"`
+	FinishedAt       *time.Time `json:"finishedAt" db:"finished_at"`
+	IsReread         bool       `json:"isReread" db:"is_reread"`
+	CreatedAt        time.Time  `json:"createdAt" db:"created_at"`
+	UpdatedAt        time.Time  `json:"updatedAt" db:"updated_at"`
 }
 
 type ReadingProgress struct {
-	ID           string    `json:"id" db:"id"`
-	SessionID    string    `json:"sessionId" db:"session_id"`
-	UserID       string    `json:"userId" db:"user_id"`
-	ProgressDate time.Time `json:"date" db:"progress_date"`
-	CurrentPage  int       `json:"currentPage" db:"current_page"`
-	PagesRead    int       `json:"pagesRead" db:"pages_read"`
-	Note         *string   `json:"note" db:"note"`
-	CreatedAt    time.Time `json:"createdAt" db:"created_at"`
+	ID               string    `json:"id" db:"id"`
+	SessionID        string    `json:"sessionId" db:"session_id"`
+	UserID           string    `json:"userId" db:"user_id"`
+	ProgressDate     time.Time `json:"date" db:"progress_date"`
+	CurrentPage      int       `json:"currentPage" db:"current_page"`
+	PagesRead        int       `json:"pagesRead" db:"pages_read"`
+	CurrentChapter   *int      `json:"currentChapter,omitempty" db:"current_chapter"`
+	CompletedChapter *int      `json:"completedChapter,omitempty" db:"completed_chapter"`
+	Note             *string   `json:"note" db:"note"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
 }
 
 type ReadingSessionHistory struct {
@@ -159,6 +167,11 @@ type PrivateNote struct {
 	ReadingSessionID *string            `json:"readingSessionId" db:"reading_session_id"`
 	NoteType         string             `json:"noteType" db:"note_type"`
 	PageNumber       *int               `json:"pageNumber,omitempty" db:"page_number"`
+	Chapter          *int               `json:"chapter,omitempty" db:"chapter"`
+	ProgressPercent  *float64           `json:"progressPercent,omitempty" db:"progress_percent"`
+	ContainsSpoilers bool               `json:"containsSpoilers" db:"contains_spoilers"`
+	SpoilerProtected bool               `json:"spoilerProtected,omitempty" db:"-"`
+	SpoilerWarning   string             `json:"spoilerWarning,omitempty" db:"-"`
 	ImageURL         *string            `json:"imageUrl,omitempty" db:"image_url"`
 	ImageStoragePath *string            `json:"-" db:"image_storage_path"`
 	Visibility       string             `json:"visibility" db:"visibility"`
@@ -176,13 +189,15 @@ type PrivateNote struct {
 }
 
 type NoteComment struct {
-	ID         string    `json:"id" db:"id"`
-	NoteID     string    `json:"noteId" db:"note_id"`
-	UserID     string    `json:"userId" db:"user_id"`
-	Username   string    `json:"username" db:"username"`
-	Content    string    `json:"content" db:"content"`
-	HasSpoiler bool      `json:"hasSpoiler" db:"has_spoiler"`
-	CreatedAt  time.Time `json:"createdAt" db:"created_at"`
+	ID               string    `json:"id" db:"id"`
+	NoteID           string    `json:"noteId" db:"note_id"`
+	UserID           string    `json:"userId" db:"user_id"`
+	Username         string    `json:"username" db:"username"`
+	Content          string    `json:"content" db:"content"`
+	HasSpoiler       bool      `json:"hasSpoiler" db:"has_spoiler"`
+	SpoilerProtected bool      `json:"spoilerProtected,omitempty" db:"-"`
+	SpoilerWarning   string    `json:"spoilerWarning,omitempty" db:"-"`
+	CreatedAt        time.Time `json:"createdAt" db:"created_at"`
 }
 
 type PrivateNoteTag struct {

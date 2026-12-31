@@ -28,8 +28,8 @@ func scanReadingSession(row rowScanner) (*models.ReadingSession, error) {
 	session := &models.ReadingSession{}
 	err := row.Scan(
 		&session.ID, &session.UserID, &session.BookID, &session.Status,
-		&session.CurrentPage, &session.TotalPages, &session.StartedAt,
-		&session.FinishedAt, &session.IsReread, &session.CreatedAt, &session.UpdatedAt,
+		&session.CurrentPage, &session.TotalPages, &session.CurrentChapter, &session.CompletedChapter,
+		&session.StartedAt, &session.FinishedAt, &session.IsReread, &session.CreatedAt, &session.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -41,7 +41,7 @@ func scanReadingSession(row rowScanner) (*models.ReadingSession, error) {
 	return session, nil
 }
 
-const readingSessionColumns = `id,user_id,book_id,status,current_page,total_pages,started_at,finished_at,is_reread,created_at,updated_at`
+const readingSessionColumns = `id,user_id,book_id,status,current_page,total_pages,current_chapter,completed_chapter,started_at,finished_at,is_reread,created_at,updated_at`
 
 func appendSessionHistory(ctx context.Context, tx pgx.Tx, userID, sessionID, event string, from, to *string, details map[string]interface{}) error {
 	if details == nil {
@@ -78,10 +78,11 @@ func (r *DiaryRepository) CreateReadingSession(ctx context.Context, userID strin
 	defer tx.Rollback(ctx)
 
 	created, err := scanReadingSession(tx.QueryRow(ctx, `
-		INSERT INTO reading_sessions (user_id,book_id,status,current_page,total_pages,started_at,finished_at,is_reread)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+		INSERT INTO reading_sessions (user_id,book_id,status,current_page,total_pages,current_chapter,completed_chapter,started_at,finished_at,is_reread)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		RETURNING `+readingSessionColumns,
 		userID, session.BookID, session.Status, session.CurrentPage, session.TotalPages,
+		session.CurrentChapter, session.CompletedChapter,
 		session.StartedAt, session.FinishedAt, session.IsReread,
 	))
 	if err != nil {
@@ -145,10 +146,11 @@ func (r *DiaryRepository) UpdateReadingSession(ctx context.Context, userID, id s
 	}
 	result, err := scanReadingSession(tx.QueryRow(ctx, `
 		UPDATE reading_sessions
-		SET status=$3,current_page=$4,total_pages=$5,started_at=$6,finished_at=$7,is_reread=$8,updated_at=now()
+		SET status=$3,current_page=$4,total_pages=$5,current_chapter=$6,completed_chapter=$7,started_at=$8,finished_at=$9,is_reread=$10,updated_at=now()
 		WHERE id=$1 AND user_id=$2
 		RETURNING `+readingSessionColumns,
 		id, userID, updated.Status, updated.CurrentPage, updated.TotalPages,
+		updated.CurrentChapter, updated.CompletedChapter,
 		updated.StartedAt, updated.FinishedAt, updated.IsReread,
 	))
 	if err != nil {
@@ -190,7 +192,7 @@ func (r *DiaryRepository) UpdateReadingStatus(ctx context.Context, userID, id, s
 		return nil, err
 	}
 	from := current.Status
-	if status == "reading" && current.StartedAt == nil {
+	if (status == "reading" || status == "rereading") && current.StartedAt == nil {
 		now := time.Now().UTC()
 		current.StartedAt = &now
 	}
@@ -256,23 +258,77 @@ func (r *DiaryRepository) AddReadingProgress(ctx context.Context, userID, sessio
 	}
 	created := &models.ReadingProgress{}
 	err = tx.QueryRow(ctx, `
-		INSERT INTO reading_progress (session_id,user_id,progress_date,current_page,pages_read,note)
-		VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO reading_progress (session_id,user_id,progress_date,current_page,pages_read,current_chapter,completed_chapter,note)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (session_id,progress_date) DO UPDATE
-		SET current_page=EXCLUDED.current_page,pages_read=EXCLUDED.pages_read,note=EXCLUDED.note
-		RETURNING id,session_id,user_id,progress_date,current_page,pages_read,note,created_at
-	`, sessionID, userID, progress.ProgressDate, progress.CurrentPage, progress.PagesRead, progress.Note).Scan(
+		SET current_page=EXCLUDED.current_page,
+		    pages_read=EXCLUDED.pages_read,
+		    current_chapter=COALESCE(EXCLUDED.current_chapter, reading_progress.current_chapter),
+		    completed_chapter=COALESCE(EXCLUDED.completed_chapter, reading_progress.completed_chapter),
+		    note=EXCLUDED.note
+		RETURNING id,session_id,user_id,progress_date,current_page,pages_read,current_chapter,completed_chapter,note,created_at
+	`, sessionID, userID, progress.ProgressDate, progress.CurrentPage, progress.PagesRead, progress.CurrentChapter, progress.CompletedChapter, progress.Note).Scan(
 		&created.ID, &created.SessionID, &created.UserID, &created.ProgressDate,
-		&created.CurrentPage, &created.PagesRead, &created.Note, &created.CreatedAt,
+		&created.CurrentPage, &created.PagesRead, &created.CurrentChapter, &created.CompletedChapter,
+		&created.Note, &created.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+
+	// Regra P0-05: a posição atual da sessão segue o registro mais recente por data,
+	// nunca regredindo ao lançar um dia retroativo e nunca reabrindo uma leitura encerrada.
+	var latestDate time.Time
+	var latestPage int
+	var latestCurrentChapter, latestCompletedChapter *int
+	if err := tx.QueryRow(ctx, `
+		SELECT progress_date, current_page, current_chapter, completed_chapter
+		FROM reading_progress
+		WHERE session_id = $1
+		ORDER BY progress_date DESC
+		LIMIT 1
+	`, sessionID).Scan(&latestDate, &latestPage, &latestCurrentChapter, &latestCompletedChapter); err != nil {
+		return nil, err
+	}
+
+	nextPage := latestPage
+	todayUTC := time.Now().UTC().Truncate(24 * time.Hour)
+	if latestDate.Before(todayUTC) && session.CurrentPage > nextPage {
+		nextPage = session.CurrentPage
+	}
+	// Para leituras encerradas ('read' ou 'abandoned'), preservar status, finished_at e posição atual se maior.
+	isClosed := session.Status == "read" || session.Status == "abandoned"
+	if isClosed && session.CurrentPage > nextPage {
+		nextPage = session.CurrentPage
+	}
+	nextStatus := session.Status
+	if nextStatus == "want_to_read" {
+		nextStatus = "reading"
+	}
+
+	nextCurrentChapter := session.CurrentChapter
+	if latestCurrentChapter != nil && (nextCurrentChapter == nil || *latestCurrentChapter > *nextCurrentChapter || !progress.ProgressDate.Before(latestDate)) {
+		nextCurrentChapter = latestCurrentChapter
+	}
+	nextCompletedChapter := session.CompletedChapter
+	if latestCompletedChapter != nil && (nextCompletedChapter == nil || *latestCompletedChapter > *nextCompletedChapter || !progress.ProgressDate.Before(latestDate)) {
+		nextCompletedChapter = latestCompletedChapter
+	}
+
 	if _, err := tx.Exec(ctx, `
 		UPDATE reading_sessions
-		SET current_page=$3,status='reading',started_at=CASE WHEN $5 THEN $4 ELSE COALESCE(started_at,$4) END,finished_at=NULL,updated_at=now()
+		SET current_page=$3,
+		    status=$4,
+		    current_chapter=$5,
+		    completed_chapter=$6,
+		    started_at=CASE
+		        WHEN started_at IS NULL THEN $7
+		        WHEN $7 < started_at THEN $7
+		        ELSE started_at
+		    END,
+		    updated_at=now()
 		WHERE id=$1 AND user_id=$2
-	`, sessionID, userID, progress.CurrentPage, progress.ProgressDate, session.Status == "read"); err != nil {
+	`, sessionID, userID, nextPage, nextStatus, nextCurrentChapter, nextCompletedChapter, progress.ProgressDate); err != nil {
 		return nil, err
 	}
 	if err := appendSessionHistory(ctx, tx, userID, sessionID, "progress_recorded", nil, nil, map[string]interface{}{
@@ -282,11 +338,11 @@ func (r *DiaryRepository) AddReadingProgress(ctx context.Context, userID, sessio
 	}); err != nil {
 		return nil, err
 	}
-	if session.Status != "reading" {
-		if err := upsertShelfTx(ctx, tx, userID, session.BookID, "reading"); err != nil {
+	if nextStatus != session.Status {
+		if err := upsertShelfTx(ctx, tx, userID, session.BookID, nextStatus); err != nil {
 			return nil, err
 		}
-		if err := appendSessionHistory(ctx, tx, userID, sessionID, "status_changed", &session.Status, strPtr("reading"), nil); err != nil {
+		if err := appendSessionHistory(ctx, tx, userID, sessionID, "status_changed", &session.Status, &nextStatus, nil); err != nil {
 			return nil, err
 		}
 	}
@@ -300,7 +356,7 @@ func strPtr(value string) *string { return &value }
 
 func (r *DiaryRepository) ListReadingProgress(ctx context.Context, userID, sessionID string) ([]models.ReadingProgress, error) {
 	rows, err := r.DB.Query(ctx, `
-		SELECT id,session_id,user_id,progress_date,current_page,pages_read,note,created_at
+		SELECT id,session_id,user_id,progress_date,current_page,pages_read,current_chapter,completed_chapter,note,created_at
 		FROM reading_progress
 		WHERE session_id=$1 AND user_id=$2
 		ORDER BY progress_date DESC
@@ -312,7 +368,7 @@ func (r *DiaryRepository) ListReadingProgress(ctx context.Context, userID, sessi
 	progress := []models.ReadingProgress{}
 	for rows.Next() {
 		var item models.ReadingProgress
-		if err := rows.Scan(&item.ID, &item.SessionID, &item.UserID, &item.ProgressDate, &item.CurrentPage, &item.PagesRead, &item.Note, &item.CreatedAt); err != nil {
+		if err := rows.Scan(&item.ID, &item.SessionID, &item.UserID, &item.ProgressDate, &item.CurrentPage, &item.PagesRead, &item.CurrentChapter, &item.CompletedChapter, &item.Note, &item.CreatedAt); err != nil {
 			return nil, err
 		}
 		progress = append(progress, item)

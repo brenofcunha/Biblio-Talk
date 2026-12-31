@@ -28,9 +28,9 @@ func (s *ShelfService) Upsert(ctx context.Context, userID, bookID, status string
 
 func (s *ShelfService) UpsertWithEdition(ctx context.Context, userID, bookID, status string, editionID *string) error {
 	switch status {
-	case "tbr", "reading", "read", "abandoned":
+	case "tbr", "reading", "paused", "read", "abandoned", "rereading":
 	default:
-		return errors.New("status deve ser tbr, reading, read ou abandoned")
+		return errors.New("status deve ser tbr, reading, paused, read, abandoned ou rereading")
 	}
 	if s.books != nil {
 		// Best-effort enrichment so books added to shelf never stay without valid author/cover
@@ -88,6 +88,21 @@ func (s *ListService) DeleteItem(ctx context.Context, listID, userID, bookID str
 func (s *ListService) Trending(ctx context.Context, limit int) ([]map[string]interface{}, error) {
 	return s.repo.Trending(ctx, limit)
 }
+func (s *ListService) Like(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Like(ctx, listID, userID)
+}
+func (s *ListService) Unlike(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Unlike(ctx, listID, userID)
+}
+func (s *ListService) Save(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Save(ctx, listID, userID)
+}
+func (s *ListService) Unsave(ctx context.Context, listID, userID string) (int, error) {
+	return s.repo.Unsave(ctx, listID, userID)
+}
+func (s *ListService) Saved(ctx context.Context, userID string) ([]map[string]interface{}, error) {
+	return s.repo.ListSaved(ctx, userID)
+}
 
 type FeedService struct{ repo *repositories.FeedRepository }
 
@@ -96,8 +111,8 @@ func NewFeedService(repo *repositories.FeedRepository) *FeedService { return &Fe
 func (s *FeedService) Following(ctx context.Context, userID string, limit int, cursor string) ([]map[string]interface{}, string, error) {
 	return s.repo.ListFollowingFeed(ctx, userID, limit, cursor)
 }
-func (s *FeedService) Global(ctx context.Context, limit int) ([]map[string]interface{}, error) {
-	return s.repo.ListGlobalFeed(ctx, limit)
+func (s *FeedService) Global(ctx context.Context, viewerID string, limit int) ([]map[string]interface{}, error) {
+	return s.repo.ListGlobalFeed(ctx, viewerID, limit)
 }
 func (s *FeedService) Reviews(ctx context.Context, limit int) ([]map[string]interface{}, error) {
 	return s.repo.ListReviewOnly(ctx, limit)

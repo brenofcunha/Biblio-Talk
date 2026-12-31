@@ -492,11 +492,25 @@ func (h *Handler) UpdatePrivacy(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
+	userID := c.Locals("userId").(string)
+	current, _ := h.UserRepo.GetPrivacy(ctx, userID)
 	settings := models.PrivacySettings{
 		Profile: req.Profile, Diary: req.Diary, Progress: req.Progress, Shelf: req.Shelf,
 		Notes: req.Notes, Comments: req.Comments, Lists: req.Lists, Stats: req.Stats, Favorites: req.Favorites,
+		ShareStartedBook:  current.ShareStartedBook,
+		ShareFinishedBook: current.ShareFinishedBook,
+		ShareWantToRead:   current.ShareWantToRead,
 	}
-	if err := h.Users.UpdatePrivacy(ctx, c.Locals("userId").(string), settings); err != nil {
+	if req.ShareStartedBook != nil {
+		settings.ShareStartedBook = *req.ShareStartedBook
+	}
+	if req.ShareFinishedBook != nil {
+		settings.ShareFinishedBook = *req.ShareFinishedBook
+	}
+	if req.ShareWantToRead != nil {
+		settings.ShareWantToRead = *req.ShareWantToRead
+	}
+	if err := h.Users.UpdatePrivacy(ctx, userID, settings); err != nil {
 		return userError(c, err, "Configuração de privacidade inválida")
 	}
 	return utils.Success(c, fiber.StatusOK, settings, "Privacidade atualizada")
@@ -806,7 +820,7 @@ func (h *Handler) CreateLog(c *fiber.Ctx) error {
 	defer cancel()
 	created, err := h.Logs.Create(ctx, c.Locals("userId").(string), c.Locals("username").(string), models.Log{
 		BookID: req.BookID, Rating: req.Rating, ReviewText: req.ReviewText, IsReread: req.IsReread, ContainsSpoilers: req.ContainsSpoilers,
-	}, req.ReadDate)
+	}, req.ReadDate, req.IsPrivate)
 	if err != nil {
 		return mapError(c, err, "Falha ao criar log")
 	}
@@ -830,7 +844,7 @@ func (h *Handler) UpdateLog(c *fiber.Ctx) error {
 	}
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	err := h.Logs.Update(ctx, c.Locals("userId").(string), c.Locals("username").(string), c.Params("id"), models.Log{Rating: req.Rating, ReviewText: req.ReviewText, IsReread: req.IsReread, ContainsSpoilers: req.ContainsSpoilers}, req.ReadDate)
+	err := h.Logs.Update(ctx, c.Locals("userId").(string), c.Locals("username").(string), c.Params("id"), models.Log{Rating: req.Rating, ReviewText: req.ReviewText, IsReread: req.IsReread, ContainsSpoilers: req.ContainsSpoilers}, req.ReadDate, req.IsPrivate)
 	if err != nil {
 		return mapError(c, err, "Falha ao atualizar log")
 	}
@@ -891,7 +905,8 @@ func (h *Handler) ListComments(c *fiber.Ctx) error {
 func (h *Handler) UserLogs(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	canView, err := h.Users.CanView(ctx, c.Params("username"), "diary")
+	viewerID, _ := c.Locals("userId").(string)
+	canView, err := h.Users.CanViewForViewer(ctx, viewerID, c.Params("username"), "diary")
 	if err != nil {
 		return mapError(c, err, "Usuário não encontrado")
 	}
@@ -959,7 +974,8 @@ func (h *Handler) UserShelf(c *fiber.Ctx) error {
 	status := c.Query("status", "reading")
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	canView, err := h.Users.CanView(ctx, c.Params("username"), "shelf")
+	viewerID, _ := c.Locals("userId").(string)
+	canView, err := h.Users.CanViewForViewer(ctx, viewerID, c.Params("username"), "shelf")
 	if err != nil {
 		return mapError(c, err, "Usuário não encontrado")
 	}
@@ -1080,7 +1096,8 @@ func (h *Handler) FeedFollowing(c *fiber.Ctx) error {
 func (h *Handler) FeedGlobal(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	data, err := h.Feed.Global(ctx, parseLimit(c, 20))
+	viewerID, _ := c.Locals("userId").(string)
+	data, err := h.Feed.Global(ctx, viewerID, parseLimit(c, 20))
 	if err != nil {
 		return mapError(c, err, "Falha ao carregar feed global")
 	}
@@ -1100,7 +1117,8 @@ func (h *Handler) FeedReviews(c *fiber.Ctx) error {
 func (h *Handler) UserStats(c *fiber.Ctx) error {
 	ctx, cancel := h.withTimeout(c)
 	defer cancel()
-	canView, err := h.Users.CanView(ctx, c.Params("username"), "stats")
+	viewerID, _ := c.Locals("userId").(string)
+	canView, err := h.Users.CanViewForViewer(ctx, viewerID, c.Params("username"), "stats")
 	if err != nil {
 		return mapError(c, err, "Usuário não encontrado")
 	}

@@ -1,13 +1,28 @@
 import { Requests } from "./readers";
 import { Portrait, Network, Editor } from "./social";
 import React, { useState, useEffect } from "react";
-import { Flame, Star, BookOpen, Heart, Plus, Check } from "lucide-react";
+import {
+  Flame,
+  Star,
+  BookOpen,
+  Heart,
+  Plus,
+  Check,
+  Link2,
+  Flag,
+  Pencil,
+  Lock,
+  Globe,
+  Bookmark,
+} from "lucide-react";
 import { request, getBookEditions, selectShelfEdition } from "./client";
 const codes = {
   "Quero ler": "tbr",
   Lendo: "reading",
+  Pausado: "paused",
   Lido: "read",
   Abandonado: "abandoned",
+  Relendo: "rereading",
 };
 import {
   toggle,
@@ -39,10 +54,19 @@ export function useJournal({
   page,
   stackSet,
   startReview,
+  openList,
+  notify,
 }) {
   const [remote, setRemote] = useState(null),
     [rev, bump] = useState(0),
     [problem, report] = useState("");
+  const [remoteLists, setRemoteLists] = useState([]),
+    [savedLists, setSavedLists] = useState([]),
+    [publicLists, setPublicLists] = useState([]),
+    [listPublic, setListPublic] = useState(true),
+    [listsBusy, setListsBusy] = useState(false),
+    [listsErr, setListsErr] = useState(""),
+    [listsRev, bumpLists] = useState(0);
   useEffect(() => {
     setRemote(null);
     report("");
@@ -79,11 +103,80 @@ export function useJournal({
     [filter, F] = useState("Quero ler"),
     [name, N] = useState(""),
     [note, write] = useState(""),
+    [noteChapter, setNoteChapter] = useState(""),
+    [notePublic, setNotePublic] = useState(false),
+    [noteBusy, setNoteBusy] = useState(false),
+    [noteErr, setNoteErr] = useState(""),
     [num, number] = useState(""),
+    [sessionDate, setSessionDate] = useState(() => day(Date.now())),
     [form, change] = useState({}),
     [start, startAt] = useState(0),
     [elapsed, time] = useState(0),
     [now, clock] = useState(Date.now());
+  useEffect(() => {
+    if (page !== "Biblioteca" && page !== "Livro") return;
+    if (page === "Biblioteca" && section !== "Listas") return;
+    let live = true;
+    setListsErr("");
+    if (page === "Biblioteca" && section === "Listas") {
+      request("/lists/trending?limit=12")
+        .then((rows) => {
+          if (live && Array.isArray(rows)) setPublicLists(rows);
+        })
+        .catch(() => {});
+    }
+    if (!user) {
+      setRemoteLists([]);
+      setSavedLists([]);
+      return;
+    }
+    setListsBusy(true);
+    Promise.allSettled([
+      request("/lists/"),
+      page === "Biblioteca" && section === "Listas"
+        ? request("/lists/saved")
+        : Promise.resolve(null),
+    ])
+      .then(async ([mineRes, savedRes]) => {
+        if (!live) return;
+        if (savedRes.status === "fulfilled" && Array.isArray(savedRes.value)) {
+          setSavedLists(savedRes.value);
+        }
+        if (mineRes.status === "fulfilled" && Array.isArray(mineRes.value)) {
+          const base = mineRes.value;
+          const detailed = await Promise.all(
+            base.slice(0, 20).map(async (l) => {
+              try {
+                const detail = await request(
+                  "/lists/" + encodeURIComponent(l.id),
+                );
+                return {
+                  ...l,
+                  items: (detail?.items || [])
+                    .map((it) => it.book)
+                    .filter(Boolean),
+                  likesCount: detail?.likesCount || 0,
+                  savesCount: detail?.savesCount || 0,
+                };
+              } catch {
+                return { ...l, items: [] };
+              }
+            }),
+          );
+          if (live) setRemoteLists(detailed);
+        } else if (mineRes.status === "rejected") {
+          setListsErr(
+            mineRes.reason?.message || "Não foi possível carregar suas listas.",
+          );
+        }
+      })
+      .finally(() => {
+        if (live) setListsBusy(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [user, page, section, listsRev]);
   const {
     events = [],
     notes = [],
@@ -179,15 +272,20 @@ export function useJournal({
     tab("Estante");
     F("Quero ler");
     write("");
+    setNoteChapter("");
+    setNotePublic(false);
+    setNoteErr("");
     N("");
     change({});
     number("");
+    setSessionDate(day(Date.now()));
   }, [user]);
   useEffect(() => {
     if (page !== "Sessão de leitura") {
       startAt(0);
       time(0);
       number("");
+      setSessionDate(day(Date.now()));
     }
   }, [page]);
   useEffect(() => {
@@ -195,6 +293,7 @@ export function useJournal({
     let t = setInterval(() => clock(Date.now()), 1000);
     return () => clearInterval(t);
   }, [start]);
+  const [openRev, bumpOpen] = useState(0);
   const selectedId = selected?.id;
   useEffect(() => {
     if (!selectedId) return;
@@ -228,7 +327,7 @@ export function useJournal({
         if (!ac.signal.aborted) setEditionsLoading(false);
       });
     return () => ac.abort();
-  }, [selectedId]);
+  }, [selectedId, openRev, user]);
   function open(b) {
     if (!b?.id) return;
     pick(b);
@@ -238,6 +337,7 @@ export function useJournal({
     err("");
     write("");
     N("");
+    bumpOpen((v) => v + 1);
     go("Livro");
   }
   const [account, cache] = useState({}),
@@ -306,6 +406,7 @@ export function useJournal({
     return () => ac.abort();
   }, [user]);
   async function update(b, v) {
+    if (!user) return go("Acesso");
     if (pending || loading || status(b) === v) return;
     warn("");
     if (user && codes[v] && !b.id.startsWith("demo-")) {
@@ -484,8 +585,42 @@ export function useJournal({
   const seconds = Math.floor(
     (elapsed + (start ? Math.max(0, now - start) : 0)) / 1000,
   );
-  function finish(n) {
+  function finish(n, targetDate = day(Date.now())) {
+    if (!user) return go("Acesso");
     const b = s.now;
+    const todayIso = day(Date.now());
+    const dateKey = targetDate && targetDate <= todayIso ? targetDate : todayIso;
+    const isRetro = dateKey < todayIso;
+    if (isRetro) {
+      if (!Number.isFinite(n) || n <= 0 || (b.pageCount && n > b.pageCount)) {
+        alert("Informe uma página válida dentro do total do livro.");
+        return;
+      }
+      const retroTime = new Date(dateKey + "T12:00:00").getTime();
+      const withoutSameDay = events.filter(
+        (e) => !(e.book?.id === b.id && e.delta && day(e.time) === dateKey),
+      );
+      const nextPos = Math.max(s.position, n);
+      if (
+        save({
+          position: nextPos,
+          pos: { ...pos, [b.id]: nextPos },
+          events: [
+            {
+              book: b,
+              what: "Registro retroativo · Página " + n,
+              time: retroTime,
+              delta: n,
+              retroactive: true,
+              seconds,
+            },
+            ...withoutSameDay,
+          ].sort((a, bItem) => bItem.time - a.time),
+        })
+      )
+        stackSet(["Início"]);
+      return;
+    }
     try {
       const update = progress(s, n),
         delta = n - s.position,
@@ -521,7 +656,14 @@ export function useJournal({
     .reduce((n, e) => n + (e.delta || 0), 0);
   const d = new Date();
   let streak = 0;
-  if (!days.has(day(d))) d.setDate(d.getDate() - 1);
+  let grace48h = false;
+  if (!days.has(day(d))) {
+    d.setDate(d.getDate() - 1);
+    if (!days.has(day(d))) {
+      d.setDate(d.getDate() - 1);
+      if (days.has(day(d))) grace48h = true;
+    }
+  }
   while (days.has(day(d))) {
     streak++;
     d.setDate(d.getDate() - 1);
@@ -559,7 +701,7 @@ export function useJournal({
   const habit = () =>
     !s.hideHabit && (
       <section className="horizontal">
-        <Flame size={32} color="#d79e36" fill="#E8C36A" />
+        <Flame size={32} color="#C99212" fill="#F6BF36" />
         <div className="grow">
           <h3>
             {streak
@@ -569,6 +711,9 @@ export function useJournal({
           <small>
             {today}
             {s.pages ? " de " + s.pages : ""} páginas hoje
+            {grace48h
+              ? " · Tolerância de 48h ativa (registre hoje ou ontem)"
+              : ""}
           </small>
           {meter(today, s.pages)}
         </div>
@@ -604,38 +749,164 @@ export function useJournal({
       </section>
     );
   }
-  const noteBox = (b) => (
-    <>
-      <h3>Anotações privadas</h3>
-      <textarea
-        value={note}
-        onChange={(e) => write(e.target.value)}
-        placeholder="Escreva uma nota"
-      />
-      <button
-        className="primary"
-        disabled={!note.trim()}
-        onClick={() => {
-          save({
-            notes: [
-              {
-                book: b,
-                time: Date.now(),
-                page: s.now?.id === b.id ? s.position : pos[b.id],
-                body: note.trim(),
-              },
-              ...notes,
-            ],
-            events: log(b, "Anotação privada"),
+  const noteBox = (b) => {
+    const canShareNote = !!user && !b.id.startsWith("demo-");
+    const saveNote = async () => {
+      if (!note.trim() || noteBusy) return;
+      const pageNum = s.now?.id === b.id ? s.position : pos[b.id];
+      const chapNum = noteChapter.trim() ? Number(noteChapter.trim()) : null;
+      const isPub = canShareNote && notePublic;
+      setNoteErr("");
+      if (canShareNote) {
+        setNoteBusy(true);
+        try {
+          await request("/notes/", {
+            method: "POST",
+            body: JSON.stringify({
+              bookId: b.id,
+              content: note.trim(),
+              pageNumber: pageNum > 0 ? pageNum : null,
+              chapter: chapNum && chapNum > 0 ? chapNum : null,
+              visibility: isPub ? "public" : "private",
+              containsSpoilers: isPub && (Boolean(chapNum) || Boolean(pageNum)),
+            }),
           });
-          write("");
-        }}
-      >
-        Salvar anotação
-      </button>
-      {notes.filter((n) => n.book.id === b.id).map(card)}
-    </>
-  );
+        } catch (e) {
+          setNoteErr(e.message || "Não foi possível salvar a anotação.");
+          setNoteBusy(false);
+          return;
+        } finally {
+          setNoteBusy(false);
+        }
+      }
+      save({
+        notes: [
+          {
+            book: b,
+            time: Date.now(),
+            page: pageNum,
+            chapter: chapNum || undefined,
+            visibility: isPub ? "public" : "private",
+            body: note.trim(),
+          },
+          ...notes,
+        ],
+        events: log(
+          b,
+          (isPub ? "Anotação pública" : "Anotação privada") +
+            (chapNum ? " · Cap. " + chapNum : ""),
+        ),
+      });
+      write("");
+      setNoteChapter("");
+      setNotePublic(false);
+    };
+    return (
+      <>
+        <h3>Anotações</h3>
+        <textarea
+          value={note}
+          onChange={(e) => write(e.target.value)}
+          placeholder="Escreva uma nota"
+        />
+        <input
+          inputMode="numeric"
+          aria-label="Capítulo (opcional)"
+          value={noteChapter}
+          onChange={(e) => setNoteChapter(e.target.value.replace(/[^0-9]/g, ""))}
+          placeholder="Capítulo (opcional)"
+        />
+        {canShareNote && (
+          <label className="horizontal" style={{ gap: 8 }}>
+            <input
+              type="checkbox"
+              style={{ width: "auto" }}
+              checked={notePublic}
+              onChange={(e) => setNotePublic(e.target.checked)}
+            />
+            <small>
+              Compartilhar publicamente (protegida contra spoilers pelo progresso)
+            </small>
+          </label>
+        )}
+        {noteErr && <small role="alert">{noteErr}</small>}
+        <button
+          className="primary"
+          disabled={!note.trim() || noteBusy}
+          onClick={saveNote}
+        >
+          {noteBusy ? "Salvando…" : "Salvar anotação"}
+        </button>
+        {notes.filter((n) => n.book.id === b.id).map(card)}
+      </>
+    );
+  };
+  async function copyListLink(listId) {
+    const url =
+      (typeof window !== "undefined" ? window.location.origin : "") +
+      "/lists/" +
+      encodeURIComponent(listId);
+    try {
+      await navigator?.clipboard?.writeText(url);
+      if (notify) notify("Link da lista copiado!");
+    } catch {
+      if (notify) notify("Link da lista: " + url);
+    }
+  }
+  async function toggleRemoteListItem(list, b) {
+    if (!user || !list?.id || !b?.id || b.id.startsWith("demo-") || listsBusy)
+      return;
+    const has = (list.items || []).some((i) => i.id === b.id);
+    setListsBusy(true);
+    setListsErr("");
+    try {
+      await request("/lists/" + encodeURIComponent(list.id) + "/items", {
+        method: has ? "DELETE" : "POST",
+        body: JSON.stringify(
+          has
+            ? { bookId: b.id }
+            : { bookId: b.id, position: (list.items || []).length },
+        ),
+      });
+      bumpLists((v) => v + 1);
+      if (notify)
+        notify(
+          has
+            ? "Livro removido de " + list.title
+            : "Livro adicionado a " + list.title,
+        );
+    } catch (e) {
+      setListsErr(e.message || "Não foi possível atualizar a lista.");
+    } finally {
+      setListsBusy(false);
+    }
+  }
+  async function toggleRemoteListPrivacy(list) {
+    if (!user || !list?.id || listsBusy) return;
+    setListsBusy(true);
+    setListsErr("");
+    try {
+      await request("/lists/" + encodeURIComponent(list.id), {
+        method: "PUT",
+        body: JSON.stringify({
+          title: list.title,
+          description: list.description || null,
+          isPrivate: !list.isPrivate,
+        }),
+      });
+      bumpLists((v) => v + 1);
+      if (notify)
+        notify(
+          list.isPrivate
+            ? "Lista agora é pública e pode ser compartilhada."
+            : "Lista agora é privada.",
+        );
+    } catch (e) {
+      setListsErr(e.message || "Não foi possível alterar a privacidade.");
+    } finally {
+      setListsBusy(false);
+    }
+  }
   const create = (b) => (
     <>
       <input
@@ -643,21 +914,77 @@ export function useJournal({
         placeholder="Nome da nova lista"
         onChange={(e) => N(e.target.value)}
       />
+      {user && (
+        <label className="horizontal" style={{ gap: 8 }}>
+          <input
+            type="checkbox"
+            style={{ width: "auto" }}
+            checked={listPublic}
+            onChange={(e) => setListPublic(e.target.checked)}
+          />
+          <small>Lista pública (compartilhável por link)</small>
+        </label>
+      )}
+      {listsErr && <small role="alert">{listsErr}</small>}
       <button
-        disabled={!name.trim()}
-        onClick={() => {
+        disabled={!name.trim() || listsBusy}
+        onClick={async () => {
+          if (!user) return go("Acesso");
+          const clean = name.trim();
+          if (!clean) return;
+          if (user) {
+            if (
+              clean === "Quero ler" ||
+              remoteLists.some(
+                (l) => l.title?.toLowerCase() === clean.toLowerCase(),
+              )
+            )
+              return alert("Já existe uma lista com esse nome.");
+            setListsBusy(true);
+            setListsErr("");
+            try {
+              const created = await request("/lists/", {
+                method: "POST",
+                body: JSON.stringify({
+                  title: clean,
+                  isPrivate: !listPublic,
+                }),
+              });
+              if (created?.id && b && !b.id.startsWith("demo-")) {
+                await request(
+                  "/lists/" + encodeURIComponent(created.id) + "/items",
+                  {
+                    method: "POST",
+                    body: JSON.stringify({ bookId: b.id, position: 0 }),
+                  },
+                );
+              }
+              N("");
+              bumpLists((v) => v + 1);
+              if (notify) notify("Lista criada!");
+            } catch (e) {
+              setListsErr(e.message || "Não foi possível criar a lista.");
+            } finally {
+              setListsBusy(false);
+            }
+            return;
+          }
           if (
-            name.trim() === "Quero ler" ||
-            lists.some((l) => l.name === name.trim())
+            clean === "Quero ler" ||
+            lists.some((l) => l.name === clean)
           )
             return alert("Já existe uma lista com esse nome.");
           save({
-            lists: [{ name: name.trim(), items: b ? [b] : [] }, ...lists],
+            lists: [{ name: clean, items: b ? [b] : [] }, ...lists],
           });
           N("");
         }}
       >
-        {b ? "Criar lista com este livro" : "Criar lista"}
+        {listsBusy
+          ? "Salvando…"
+          : b
+            ? "Criar lista com este livro"
+            : "Criar lista"}
       </button>
     </>
   );
@@ -722,6 +1049,16 @@ export function useJournal({
           {book(s.now)}
           <section style={{ textAlign: "center" }}>
             <small>Página atual · {s.position}</small>
+            <label style={{ display: "grid", gap: 6, textAlign: "left" }}>
+              <small>Data da leitura</small>
+              <input
+                type="date"
+                aria-label="Data da leitura"
+                max={day(Date.now())}
+                value={sessionDate}
+                onChange={(e) => setSessionDate(e.target.value || day(Date.now()))}
+              />
+            </label>
             <input
               inputMode="numeric"
               aria-label="Página alcançada"
@@ -738,7 +1075,7 @@ export function useJournal({
                     number(
                       String(
                         Math.max(
-                          s.position,
+                          sessionDate < day(Date.now()) ? 1 : s.position,
                           Math.min(
                             s.now.pageCount || Infinity,
                             Number(num || s.position) + n,
@@ -769,7 +1106,10 @@ export function useJournal({
               {start ? "Pausar" : "Iniciar"} cronômetro
             </button>
           </section>
-          <button className="primary" onClick={() => finish(Number(num))}>
+          <button
+            className="primary"
+            onClick={() => finish(Number(num), sessionDate)}
+          >
             Salvar sessão
           </button>
           {noteBox(s.now)}
@@ -817,15 +1157,14 @@ export function useJournal({
             ) || 0,
         ),
         count = Number(stats.ratingsCount) || bins.reduce((a, n) => a + n, 0),
-        bars = Array.from(
-          { length: 5 },
-          (_, i) => bins[2 * i] + bins[2 * i + 1],
-        ),
-        high = Math.max(1, ...bars),
+        high = Math.max(1, ...bins),
         fav = favorite.some((x) => x.id === b.id),
         reviews = (data?.reviews || [])
-          .filter((r) => r.reviewText)
-          .sort((a, b) => b.likesCount - a.likesCount);
+          .map((r) =>
+            r?.log ? { ...r.log, username: r.username || r.log.username } : r,
+          )
+          .filter((r) => r?.reviewText)
+          .sort((a, b) => (b.likesCount || 0) - (a.likesCount || 0));
       return wrap(
         <>
           <div className="hero">
@@ -853,19 +1192,22 @@ export function useJournal({
               <div
                 className="distribution"
                 role="img"
-                aria-label="Distribuição das avaliações de uma a cinco estrelas"
+                aria-label="Distribuição das avaliações em dez faixas de meia a cinco estrelas"
               >
-                {bars.map((n, i) => (
-                  <div key={i}>
-                    <i
-                      style={{
-                        height: n ? Math.max(3, (68 * n) / high) : 3,
-                        background: n ? c.verde : c.linha,
-                      }}
-                    />
-                    <b>{i + 1}</b>
-                  </div>
-                ))}
+                {bins.map((n, i) => {
+                  const val = (i + 1) / 2;
+                  return (
+                    <div key={i}>
+                      <i
+                        style={{
+                          height: n ? Math.max(3, (68 * n) / high) : 3,
+                          background: n ? c.verde : c.linha,
+                        }}
+                      />
+                      <b>{Number.isInteger(val) ? val : ""}</b>
+                    </div>
+                  );
+                })}
               </div>
               <div className="mean">
                 <h2>{average ? average.toFixed(1).replace(".", ",") : "—"}</h2>
@@ -996,51 +1338,104 @@ export function useJournal({
             </details>
           )}
           {!!reviews.length && <h3>Resenhas mais curtidas</h3>}
-          {reviews.map((r, i) => (
-            <section key={r.id || i} className="review">
-              <div className="byline">
-                <strong>{r.user?.username || r.username || "Leitor"}</strong>
-                {r.rating > 0 && (
-                  <strong>{String(r.rating).replace(".", ",")} ★</strong>
+          {reviews.map((r, i) => {
+            const isOwn =
+              !!user &&
+              (r.userId === user.id ||
+                r.username === user.username ||
+                r.user?.username === user.username);
+            return (
+              <section key={r.id || i} className="review">
+                <div className="byline">
+                  <strong>{r.user?.username || r.username || "Leitor"}</strong>
+                  {r.rating > 0 && (
+                    <strong>{String(r.rating).replace(".", ",")} ★</strong>
+                  )}
+                </div>
+                {r.containsSpoilers && !s.revealSpoilers ? (
+                  <details>
+                    <summary>Revelar spoiler</summary>
+                    {r.reviewText}
+                  </details>
+                ) : (
+                  <div>{r.reviewText}</div>
                 )}
-              </div>
-              {r.containsSpoilers && !s.revealSpoilers ? (
-                <details>
-                  <summary>Revelar spoiler</summary>
-                  {r.reviewText}
-                </details>
-              ) : (
-                <div>{r.reviewText}</div>
-              )}
-              <ReviewLike
-                key={r.id || i}
-                review={r}
-                user={user}
-                enter={() => go("Acesso")}
-              />
-            </section>
-          ))}
+                <div
+                  className="horizontal"
+                  style={{ flexWrap: "wrap", justifyContent: "space-between" }}
+                >
+                  <ReviewLike
+                    key={r.id || i}
+                    review={r}
+                    user={user}
+                    enter={() => go("Acesso")}
+                  />
+                  <div className="horizontal" style={{ gap: 8 }}>
+                    {isOwn && (
+                      <button
+                        className="plain"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 5,
+                          fontSize: 13,
+                          color: "var(--green)",
+                          minHeight: 36,
+                        }}
+                        onClick={() => startReview(b, r)}
+                      >
+                        <Pencil size={14} /> Editar
+                      </button>
+                    )}
+                    {r.id && (
+                      <ReviewReport
+                        targetType="log"
+                        targetId={r.id}
+                        user={user}
+                        enter={() => go("Acesso")}
+                      />
+                    )}
+                  </div>
+                </div>
+              </section>
+            );
+          })}
           <details>
             <summary>Listas e anotações</summary>
             <div className="grow">
               <details>
                 <summary>Adicionar a uma lista</summary>
                 <section>
-                  {lists.map((l) => (
-                    <button
-                      key={l.name}
-                      onClick={() =>
-                        save({
-                          lists: lists.map((x) =>
-                            x === l ? { ...x, items: toggle(x.items, b) } : x,
-                          ),
-                        })
-                      }
-                    >
-                      {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
-                      {l.name}
-                    </button>
-                  ))}
+                  {user
+                    ? remoteLists.map((l) => (
+                        <button
+                          key={l.id}
+                          disabled={listsBusy}
+                          onClick={() => toggleRemoteListItem(l, b)}
+                        >
+                          {(l.items || []).some((i) => i.id === b.id)
+                            ? "✓ "
+                            : "＋ "}
+                          {l.title} {l.isPrivate ? "(Privada)" : "(Pública)"}
+                        </button>
+                      ))
+                    : lists.map((l) => (
+                        <button
+                          key={l.name}
+                          onClick={() =>
+                            save({
+                              lists: lists.map((x) =>
+                                x === l
+                                  ? { ...x, items: toggle(x.items, b) }
+                                  : x,
+                              ),
+                            })
+                          }
+                        >
+                          {l.items.some((i) => i.id === b.id) ? "✓ " : "＋ "}
+                          {l.name}
+                        </button>
+                      ))}
                   {create(b)}
                 </section>
               </details>
@@ -1063,7 +1458,7 @@ export function useJournal({
                 aria-pressed={section === v}
                 onClick={() => (v === "Estante" ? resetShelf() : tab(v))}
               >
-                {v === "Estante" ? "Quero ler" : v}
+                {v}
               </button>
             ))}
           </nav>
@@ -1093,7 +1488,7 @@ export function useJournal({
                     <select
                       aria-label={"Status de " + b.title}
                       value={status(b)}
-                      disabled={pending || loading || b.title === "Carregando…"}
+                      disabled={pending || loading}
                       onChange={(e) => update(b, e.target.value)}
                     >
                       {labels.map((v) => (
@@ -1104,9 +1499,7 @@ export function useJournal({
                       <RemoveBook
                         book={b}
                         name="Quero ler"
-                        disabled={
-                          pending || loading || b.title === "Carregando…"
-                        }
+                        disabled={pending || loading}
                         remove={() => removeWanted(b)}
                       />
                     )}
@@ -1133,29 +1526,160 @@ export function useJournal({
           )}
           {section === "Listas" && (
             <>
-              {lists.map((l) => (
-                <section key={l.name}>
-                  <h3>
-                    {l.name} · {l.items.length}
-                  </h3>
-                  {l.items.map((b) => (
-                    <div key={b.id} style={{ display: "grid", gap: 3 }}>
-                      {book(b)}
-                      <RemoveBook
-                        book={b}
-                        name={l.name}
-                        remove={() =>
-                          save({ lists: removeFromList(lists, l, b.id) })
-                        }
-                      />
-                    </div>
-                  ))}
-                  {!l.items.length && (
-                    <small>Adicione livros pela página da obra.</small>
+              {user ? (
+                <>
+                  <h3>Minhas listas</h3>
+                  {listsBusy && !remoteLists.length && (
+                    <small>Carregando listas…</small>
                   )}
-                </section>
-              ))}
-              {create(null)}
+                  {remoteLists.map((l) => (
+                    <section key={l.id}>
+                      <div className="ends">
+                        <h3>
+                          {l.title} · {(l.items || []).length}
+                        </h3>
+                        <small
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          {l.isPrivate ? (
+                            <>
+                              <Lock size={13} /> Privada
+                            </>
+                          ) : (
+                            <>
+                              <Globe size={13} /> Pública
+                            </>
+                          )}
+                        </small>
+                      </div>
+                      <div className="chips">
+                        {openList && (
+                          <button onClick={() => openList(l.id)}>
+                            Abrir lista
+                          </button>
+                        )}
+                        {!l.isPrivate && (
+                          <button
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 5,
+                            }}
+                            onClick={() => copyListLink(l.id)}
+                          >
+                            <Link2 size={14} /> Copiar link
+                          </button>
+                        )}
+                        <button
+                          disabled={listsBusy}
+                          onClick={() => toggleRemoteListPrivacy(l)}
+                        >
+                          {l.isPrivate ? "Tornar pública" : "Tornar privada"}
+                        </button>
+                      </div>
+                      {(l.items || []).map((b) => (
+                        <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                          {book(b)}
+                          <RemoveBook
+                            book={b}
+                            name={l.title}
+                            disabled={listsBusy}
+                            remove={() => toggleRemoteListItem(l, b)}
+                          />
+                        </div>
+                      ))}
+                      {!(l.items || []).length && (
+                        <small>Adicione livros pela página da obra.</small>
+                      )}
+                    </section>
+                  ))}
+                  {!listsBusy && !remoteLists.length && (
+                    <small>Você ainda não criou listas personalizadas.</small>
+                  )}
+                  {create(null)}
+                  <h3>Listas salvas</h3>
+                  {savedLists.length ? (
+                    savedLists.map((sl) => (
+                      <section key={sl.id}>
+                        <div className="ends">
+                          <h3>{sl.title}</h3>
+                          <small>@{sl.ownerHandle}</small>
+                        </div>
+                        <small>
+                          {sl.booksCount || 0} livros · {sl.likesCount || 0}{" "}
+                          curtidas · {sl.savesCount || 0} salvamentos
+                        </small>
+                        {openList && (
+                          <button onClick={() => openList(sl.id)}>
+                            Abrir lista
+                          </button>
+                        )}
+                      </section>
+                    ))
+                  ) : (
+                    <small>
+                      Salve listas públicas de outros leitores para acessá-las
+                      aqui.
+                    </small>
+                  )}
+                </>
+              ) : (
+                <>
+                  {lists.map((l) => (
+                    <section key={l.name}>
+                      <h3>
+                        {l.name} · {l.items.length}
+                      </h3>
+                      {l.items.map((b) => (
+                        <div key={b.id} style={{ display: "grid", gap: 3 }}>
+                          {book(b)}
+                          <RemoveBook
+                            book={b}
+                            name={l.name}
+                            remove={() =>
+                              save({ lists: removeFromList(lists, l, b.id) })
+                            }
+                          />
+                        </div>
+                      ))}
+                      {!l.items.length && (
+                        <small>Adicione livros pela página da obra.</small>
+                      )}
+                    </section>
+                  ))}
+                  {create(null)}
+                  <small>
+                    Entre na sua conta para sincronizar e compartilhar suas
+                    listas por link.
+                  </small>
+                </>
+              )}
+              {!!publicLists.length && (
+                <>
+                  <h3>Explorar listas públicas</h3>
+                  {publicLists.map((pl) => (
+                    <section key={pl.id}>
+                      <div className="ends">
+                        <h3>{pl.title}</h3>
+                        <small>@{pl.ownerHandle}</small>
+                      </div>
+                      <small>
+                        {pl.booksCount || 0} livros · {pl.likesCount || 0}{" "}
+                        curtidas · {pl.savesCount || 0} salvamentos
+                      </small>
+                      {openList && (
+                        <button onClick={() => openList(pl.id)}>
+                          Abrir lista
+                        </button>
+                      )}
+                    </section>
+                  ))}
+                </>
+              )}
             </>
           )}
           {section === "Diário" &&
@@ -1362,8 +1886,8 @@ export function Rating({ rating, onChange }) {
             <Star
               style={{ maxWidth: "100%" }}
               size={44}
-              fill="#E8C36A"
-              color="#E8C36A"
+              fill="#F6BF36"
+              color="#F6BF36"
             />
           </div>
           {[n - 0.5, n].map((v, i) => (
@@ -1514,5 +2038,75 @@ function RemoveBook({ book, name, disabled = false, remove }) {
     >
       Remover
     </button>
+  );
+}
+function ReviewReport({ targetType, targetId, user, enter }) {
+  const [open, setOpen] = useState(false),
+    [reason, setReason] = useState("spoiler"),
+    [busy, setBusy] = useState(false),
+    [done, setDone] = useState("");
+  async function submit() {
+    if (!user) return enter();
+    if (busy) return;
+    setBusy(true);
+    try {
+      await request("/reports", {
+        method: "POST",
+        body: JSON.stringify({ targetType, targetId, reason }),
+      });
+      setDone("Denúncia enviada.");
+      setOpen(false);
+    } catch (e) {
+      setDone(e.message || "Falha ao denunciar.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (done) return <small role="status">{done}</small>;
+  if (!open)
+    return (
+      <button
+        className="plain"
+        style={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 5,
+          fontSize: 13,
+          color: "var(--sub)",
+          minHeight: 36,
+        }}
+        onClick={() => (!user ? enter() : setOpen(true))}
+      >
+        <Flag size={14} /> Denunciar
+      </button>
+    );
+  return (
+    <div style={{ width: "100%", display: "grid", gap: 8, marginTop: 6 }}>
+      <small>Motivo da denúncia:</small>
+      <div className="chips">
+        {[
+          ["spoiler", "Spoiler sem aviso"],
+          ["abuse", "Abuso"],
+          ["spam", "Spam"],
+          ["other", "Outro"],
+        ].map(([k, label]) => (
+          <button
+            key={k}
+            aria-pressed={reason === k}
+            onClick={() => setReason(k)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <div className="chips">
+        <button className="primary" disabled={busy} onClick={submit}>
+          {busy ? "Enviando…" : "Enviar denúncia"}
+        </button>
+        <button disabled={busy} onClick={() => setOpen(false)}>
+          Cancelar
+        </button>
+      </div>
+    </div>
   );
 }
