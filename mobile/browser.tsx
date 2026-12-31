@@ -108,9 +108,9 @@ function loadAccount(local, remote) {
     return { ...local, done: false };
   return { ...local, ...remote };
 }
-function uploadSetup(state) {
+async function uploadSetup(state) {
   const { theme, profile, pages, year, genres = [], now, read } = state;
-  return request("/users/me/personalization", {
+  const res = await request("/users/me/personalization", {
     method: "PUT",
     body: JSON.stringify({
       theme,
@@ -123,6 +123,19 @@ function uploadSetup(state) {
       done: true,
     }),
   });
+  if (pages > 0) {
+    try {
+      await request("/users/me/goals", {
+        method: "PUT",
+        body: JSON.stringify({
+          year: new Date().getFullYear(),
+          type: "daily",
+          targetPages: pages,
+        }),
+      });
+    } catch {}
+  }
+  return res;
 }
 function restore(): State {
   try {
@@ -144,6 +157,8 @@ const allSteps: Screen[] = [
   "Gêneros favoritos",
   "Já lidos",
   "Leitura atual",
+  "Foto",
+  "Encontrar amigos",
   "Metas",
 ];
 const themes = ["auto", "light", "dark"] as const;
@@ -153,6 +168,8 @@ const titles: Partial<Record<Screen, string>> = {
   "Gêneros favoritos": "Que gêneros você gosta de ler?",
   "Já lidos": "Quais livros você\njá leu?",
   "Leitura atual": "O que você está\nlendo agora?",
+  Foto: "Quer adicionar\numa foto?",
+  "Encontrar amigos": "Encontre seus amigos",
   Metas: "Quais são suas\nmetas de leitura?",
 };
 const row = { flexDirection: "row", alignItems: "center", gap: 12 } as const;
@@ -849,6 +866,7 @@ function Lume() {
     onPress: () => void,
     outline = false,
     disabled = false,
+    cta = false,
   ) => (
     <Pressable
       key={v}
@@ -859,8 +877,8 @@ function Lume() {
       style={({ pressed }) => ({
         borderRadius: 30,
         borderWidth: 1,
-        borderColor: c.verde,
-        backgroundColor: outline ? "transparent" : c.verde,
+        borderColor: cta ? c.cta : c.verde,
+        backgroundColor: outline ? "transparent" : cta ? c.cta : c.verde,
         padding: 15,
         alignItems: "center",
         opacity: disabled ? 0.55 : pressed ? 0.7 : 1,
@@ -868,7 +886,7 @@ function Lume() {
     >
       <Text
         style={{
-          color: outline ? c.verde : c.sobre,
+          color: outline ? (cta ? c.cta : c.verde) : cta ? "#FFFEFA" : c.sobre,
           fontSize: 16,
           fontWeight: "600",
         }}
@@ -1032,6 +1050,10 @@ function Lume() {
     );
   }
   function choose(b: Book) {
+    if (!user) {
+      Err("Entre na sua conta para registrar leituras.");
+      return go("Acesso");
+    }
     if (s.now?.id === b.id) return;
     const apply = () => {
       if (save({ now: b, position: 0 }) && page === "Busca")
@@ -1477,7 +1499,7 @@ function Lume() {
                   )}
               </View>
             )}
-            {btn(busy ? "Entrando…" : "Entrar", enter, false, busy)}
+            {btn(busy ? "Entrando…" : "Entrar", enter, false, busy, true)}
             {!busy &&
               btn(
                 "Criar conta",
@@ -1691,6 +1713,81 @@ function Lume() {
             {setupSearch}
             {s.now && text("Em leitura: " + s.now.title, 14)}
             {results.slice(0, 5).map((b) => book(b, true))}
+          </>
+        );
+      case "Foto":
+        return (
+          <>
+            {text(
+              "Adicione uma foto para que seus amigos reconheçam você. Etapa opcional — você pode mudar depois em Editar perfil.",
+              16,
+            )}
+            <View style={[panel, { alignItems: "center", gap: 14 }]}>
+              <View
+                style={{
+                  width: 96,
+                  height: 96,
+                  borderRadius: 48,
+                  backgroundColor: colors.destaque,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  overflow: "hidden",
+                }}
+              >
+                {s.bio?.avatarUrl ? (
+                  <img
+                    src={s.bio.avatarUrl}
+                    alt="Prévia da foto de perfil"
+                    style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  />
+                ) : (
+                  <Text
+                    style={{
+                      fontFamily: serif,
+                      fontSize: 36,
+                      color: "#10221C",
+                    }}
+                  >
+                    {(user?.username || "L")[0].toUpperCase()}
+                  </Text>
+                )}
+              </View>
+              <TextInput
+                style={[input, { width: "100%" }]}
+                accessibilityLabel="URL da foto de perfil (opcional)"
+                placeholder="Cole a URL de uma imagem (opcional)"
+                placeholderTextColor={c.suave}
+                value={s.bio?.avatarUrl || ""}
+                onChangeText={(avatarUrl) =>
+                  save({ bio: { ...(s.bio || {}), avatarUrl } })
+                }
+              />
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => go("Editar perfil")}
+              >
+                {text("Ou editar foto e perfil completo agora", 14, c.verde)}
+              </Pressable>
+            </View>
+          </>
+        );
+      case "Encontrar amigos":
+        return (
+          <>
+            {text(
+              "Procure leitores pelo nome ou @usuário para acompanhar resenhas e trocas. Você pode pular e fazer isso depois.",
+              16,
+            )}
+            <div className="journal" style={readerStyle}>
+              <ReaderSearch
+                query={term}
+                change={Term}
+                visit={(name) => {
+                  Who(name);
+                  go(name === user?.username ? "Perfil" : "Leitor");
+                }}
+              />
+            </div>
           </>
         );
       case "Metas":
@@ -2560,12 +2657,12 @@ function Lume() {
                       paddingVertical: 11,
                       paddingHorizontal: 14,
                       borderRadius: 22,
-                      backgroundColor: c.verde,
+                      backgroundColor: c.cta,
                     },
                   ]}
                 >
-                  <LogIn size={16} color={c.sobre} />
-                  {text("Entrar", 14, c.sobre)}
+                  <LogIn size={16} color="#FFFEFA" />
+                  {text("Entrar", 14, "#FFFEFA")}
                 </Pressable>
               )}
             </View>
@@ -2698,10 +2795,10 @@ function Lume() {
                         paddingVertical: 8,
                         paddingHorizontal: 12,
                         borderRadius: 18,
-                        backgroundColor: c.verde,
+                        backgroundColor: c.cta,
                       }}
                     >
-                      {text("Entrar", 13, c.sobre)}
+                      {text("Entrar", 13, "#FFFEFA")}
                     </Pressable>
                   )}
                   {icon(Settings, "Configurações", () => go("Configurações"))}

@@ -453,8 +453,9 @@ func (s *DiaryService) SaveReadingGoal(ctx context.Context, userID string, req d
 		return nil, fmt.Errorf("%w: year deve estar entre 2000 e 2100", ErrInvalidReadingData)
 	}
 	if (req.Type == "monthly" && (req.Month == nil || *req.Month < 1 || *req.Month > 12)) ||
-		(req.Type == "annual" && req.Month != nil) || (req.Type != "monthly" && req.Type != "annual") {
-		return nil, fmt.Errorf("%w: type deve ser monthly com month 1-12 ou annual sem month", ErrInvalidReadingData)
+		((req.Type == "annual" || req.Type == "daily") && req.Month != nil) ||
+		(req.Type != "daily" && req.Type != "monthly" && req.Type != "annual") {
+		return nil, fmt.Errorf("%w: type deve ser daily sem month, monthly com month 1-12 ou annual sem month", ErrInvalidReadingData)
 	}
 	if req.TargetBooks == nil && req.TargetPages == nil {
 		return nil, fmt.Errorf("%w: informe targetBooks e/ou targetPages", ErrInvalidReadingData)

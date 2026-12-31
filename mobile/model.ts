@@ -52,6 +52,8 @@ export type Screen =
   | "Gêneros favoritos"
   | "Já lidos"
   | "Leitura atual"
+  | "Foto"
+  | "Encontrar amigos"
   | "Metas"
   | "Início"
   | "Configurações"

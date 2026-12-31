@@ -406,6 +406,7 @@ export function useJournal({
     return () => ac.abort();
   }, [user]);
   async function update(b, v) {
+    if (!user) return go("Acesso");
     if (pending || loading || status(b) === v) return;
     warn("");
     if (user && codes[v] && !b.id.startsWith("demo-")) {
@@ -585,6 +586,7 @@ export function useJournal({
     (elapsed + (start ? Math.max(0, now - start) : 0)) / 1000,
   );
   function finish(n, targetDate = day(Date.now())) {
+    if (!user) return go("Acesso");
     const b = s.now;
     const todayIso = day(Date.now());
     const dateKey = targetDate && targetDate <= todayIso ? targetDate : todayIso;
@@ -654,7 +656,14 @@ export function useJournal({
     .reduce((n, e) => n + (e.delta || 0), 0);
   const d = new Date();
   let streak = 0;
-  if (!days.has(day(d))) d.setDate(d.getDate() - 1);
+  let grace48h = false;
+  if (!days.has(day(d))) {
+    d.setDate(d.getDate() - 1);
+    if (!days.has(day(d))) {
+      d.setDate(d.getDate() - 1);
+      if (days.has(day(d))) grace48h = true;
+    }
+  }
   while (days.has(day(d))) {
     streak++;
     d.setDate(d.getDate() - 1);
@@ -692,7 +701,7 @@ export function useJournal({
   const habit = () =>
     !s.hideHabit && (
       <section className="horizontal">
-        <Flame size={32} color="#d79e36" fill="#E8C36A" />
+        <Flame size={32} color="#C99212" fill="#F6BF36" />
         <div className="grow">
           <h3>
             {streak
@@ -702,6 +711,9 @@ export function useJournal({
           <small>
             {today}
             {s.pages ? " de " + s.pages : ""} páginas hoje
+            {grace48h
+              ? " · Tolerância de 48h ativa (registre hoje ou ontem)"
+              : ""}
           </small>
           {meter(today, s.pages)}
         </div>
@@ -917,6 +929,7 @@ export function useJournal({
       <button
         disabled={!name.trim() || listsBusy}
         onClick={async () => {
+          if (!user) return go("Acesso");
           const clean = name.trim();
           if (!clean) return;
           if (user) {
@@ -1445,7 +1458,7 @@ export function useJournal({
                 aria-pressed={section === v}
                 onClick={() => (v === "Estante" ? resetShelf() : tab(v))}
               >
-                {v === "Estante" ? "Quero ler" : v}
+                {v}
               </button>
             ))}
           </nav>
@@ -1475,7 +1488,7 @@ export function useJournal({
                     <select
                       aria-label={"Status de " + b.title}
                       value={status(b)}
-                      disabled={pending || loading || b.title === "Carregando…"}
+                      disabled={pending || loading}
                       onChange={(e) => update(b, e.target.value)}
                     >
                       {labels.map((v) => (
@@ -1486,9 +1499,7 @@ export function useJournal({
                       <RemoveBook
                         book={b}
                         name="Quero ler"
-                        disabled={
-                          pending || loading || b.title === "Carregando…"
-                        }
+                        disabled={pending || loading}
                         remove={() => removeWanted(b)}
                       />
                     )}
@@ -1875,8 +1886,8 @@ export function Rating({ rating, onChange }) {
             <Star
               style={{ maxWidth: "100%" }}
               size={44}
-              fill="#E8C36A"
-              color="#E8C36A"
+              fill="#F6BF36"
+              color="#F6BF36"
             />
           </div>
           {[n - 0.5, n].map((v, i) => (

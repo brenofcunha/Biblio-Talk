@@ -96,4 +96,15 @@ func TestCreatePrivateNoteRejectsNegativeChapter(t *testing.T) {
 	}
 }
 
+func TestSaveReadingGoalRejectsDailyWithMonth(t *testing.T) {
+	service := NewDiaryService(nil)
+	month := 5
+	_, err := service.SaveReadingGoal(t.Context(), "user-id", dto.ReadingGoalRequest{
+		Year: 2026, Type: "daily", Month: &month, TargetPages: intPointer(20),
+	})
+	if !errors.Is(err, ErrInvalidReadingData) {
+		t.Fatalf("daily goal with month error = %v, want ErrInvalidReadingData", err)
+	}
+}
+
 func intPointer(value int) *int { return &value }
