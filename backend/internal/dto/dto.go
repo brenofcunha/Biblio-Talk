@@ -107,6 +107,7 @@ type CreateLogRequest struct {
 	ReadDate         *string  `json:"readDate"`
 	IsReread         bool     `json:"isReread"`
 	ContainsSpoilers bool     `json:"containsSpoilers"`
+	IsPrivate        *bool    `json:"isPrivate,omitempty"`
 	Tags             []string `json:"tags"`
 	Liked            bool     `json:"liked"`
 }
@@ -114,13 +115,15 @@ type CreateLogRequest struct {
 type UpdateLogRequest = CreateLogRequest
 
 type ReadingSessionRequest struct {
-	BookID      string  `json:"bookId"`
-	Status      string  `json:"status"`
-	CurrentPage int     `json:"currentPage"`
-	TotalPages  *int    `json:"totalPages"`
-	StartedAt   *string `json:"startedAt"`
-	FinishedAt  *string `json:"finishedAt"`
-	IsReread    bool    `json:"isReread"`
+	BookID           string  `json:"bookId"`
+	Status           string  `json:"status"`
+	CurrentPage      int     `json:"currentPage"`
+	TotalPages       *int    `json:"totalPages"`
+	CurrentChapter   *int    `json:"currentChapter,omitempty"`
+	CompletedChapter *int    `json:"completedChapter,omitempty"`
+	StartedAt        *string `json:"startedAt"`
+	FinishedAt       *string `json:"finishedAt"`
+	IsReread         bool    `json:"isReread"`
 }
 
 type ReadingSessionStatusRequest struct {
@@ -128,10 +131,12 @@ type ReadingSessionStatusRequest struct {
 }
 
 type ReadingProgressRequest struct {
-	Date        string  `json:"date"`
-	CurrentPage int     `json:"currentPage"`
-	PagesRead   int     `json:"pagesRead"`
-	Note        *string `json:"note"`
+	Date             string  `json:"date"`
+	CurrentPage      int     `json:"currentPage"`
+	PagesRead        int     `json:"pagesRead"`
+	CurrentChapter   *int    `json:"currentChapter,omitempty"`
+	CompletedChapter *int    `json:"completedChapter,omitempty"`
+	Note             *string `json:"note"`
 }
 
 type PrivateNoteRequest struct {
@@ -139,15 +144,19 @@ type PrivateNoteRequest struct {
 	ReadingSessionID *string `json:"readingSessionId"`
 	NoteType         string  `json:"noteType"`
 	PageNumber       *int    `json:"pageNumber"`
+	Chapter          *int    `json:"chapter,omitempty"`
+	ContainsSpoilers bool    `json:"containsSpoilers,omitempty"`
 	Visibility       string  `json:"visibility"`
 	Content          string  `json:"content"`
 }
 
 type UpdatePrivateNoteRequest struct {
-	Content    string  `json:"content"`
-	NoteType   *string `json:"noteType"`
-	PageNumber *int    `json:"pageNumber"`
-	Visibility *string `json:"visibility"`
+	Content          string  `json:"content"`
+	NoteType         *string `json:"noteType"`
+	PageNumber       *int    `json:"pageNumber"`
+	Chapter          *int    `json:"chapter,omitempty"`
+	ContainsSpoilers *bool   `json:"containsSpoilers,omitempty"`
+	Visibility       *string `json:"visibility"`
 }
 
 type CreateNoteCommentRequest struct {

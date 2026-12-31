@@ -60,4 +60,40 @@ func TestSaveReadingGoalRejectsInvalidPeriodBeforePersistence(t *testing.T) {
 	}
 }
 
+func TestReadingSessionAcceptsPausedAndRereading(t *testing.T) {
+	service := NewDiaryService(nil)
+
+	paused, err := service.sessionFromRequest(dto.ReadingSessionRequest{
+		BookID: "book-id", Status: "paused", CurrentPage: 40, TotalPages: intPointer(200),
+	})
+	if err != nil {
+		t.Fatalf("paused status error = %v", err)
+	}
+	if paused.Status != "paused" {
+		t.Fatalf("status = %q, want paused", paused.Status)
+	}
+
+	rereading, err := service.sessionFromRequest(dto.ReadingSessionRequest{
+		BookID: "book-id", Status: "rereading", CurrentPage: 10, TotalPages: intPointer(200),
+	})
+	if err != nil {
+		t.Fatalf("rereading status error = %v", err)
+	}
+	if !rereading.IsReread || rereading.StartedAt == nil {
+		t.Fatalf("rereading should set IsReread=true and StartedAt, got isReread=%v startedAt=%v", rereading.IsReread, rereading.StartedAt)
+	}
+}
+
+func TestCreatePrivateNoteRejectsNegativeChapter(t *testing.T) {
+	service := NewDiaryService(nil)
+	bookID := "book-id"
+	neg := -1
+	_, err := service.CreateNote(t.Context(), "user-id", dto.PrivateNoteRequest{
+		BookID: &bookID, Content: "nota", Chapter: &neg,
+	})
+	if !errors.Is(err, ErrInvalidDiaryData) {
+		t.Fatalf("negative chapter error = %v, want ErrInvalidDiaryData", err)
+	}
+}
+
 func intPointer(value int) *int { return &value }

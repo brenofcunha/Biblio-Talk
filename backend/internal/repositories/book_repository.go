@@ -3,7 +3,6 @@ package repositories
 import (
 	"context"
 	"errors"
-	"strconv"
 	"strings"
 	"time"
 
@@ -410,43 +409,43 @@ func (r *BookRepository) GetBookDetail(ctx context.Context, id string) (map[stri
 	book.EditionsCount = len(editions)
 
 	q := `
-		SELECT COALESCE(avg(l.rating),0), count(*)
-		FROM logs l
-		JOIN users u ON u.id=l.user_id
-		WHERE l.book_id=$1
-		  AND COALESCE(u.privacy_settings->>'diary', 'private')='public'
+		SELECT COALESCE(avg(br.rating), 0)::float8, count(*)::int
+		FROM book_ratings br
+		WHERE br.book_id = $1
 	`
 	var avg float64
 	var count int
 	if err := r.DB.QueryRow(ctx, q, id).Scan(&avg, &count); err != nil {
 		return nil, err
 	}
-	hist := map[string]int{"1": 0, "2": 0, "3": 0, "4": 0, "5": 0}
+	hist := map[string]int{
+		"0.5": 0, "1.0": 0, "1.5": 0, "2.0": 0, "2.5": 0,
+		"3.0": 0, "3.5": 0, "4.0": 0, "4.5": 0, "5.0": 0,
+	}
 	rows, err := r.DB.Query(ctx, `
-		SELECT ceil(l.rating)::int as star, count(*)
-		FROM logs l
-		JOIN users u ON u.id=l.user_id
-		WHERE l.book_id=$1
-		  AND COALESCE(u.privacy_settings->>'diary', 'private')='public'
-		GROUP BY ceil(l.rating)
+		SELECT to_char(br.rating, 'FM0.0') AS bucket, count(*)::int
+		FROM book_ratings br
+		WHERE br.book_id = $1
+		GROUP BY br.rating
 	`, id)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var star, c int
-		if err := rows.Scan(&star, &c); err != nil {
+		var bucket string
+		var c int
+		if err := rows.Scan(&bucket, &c); err != nil {
 			return nil, err
 		}
-		hist[strconv.Itoa(star)] = c
+		hist[bucket] = c
 	}
 
 	reviewRows, err := r.DB.Query(ctx, `
-		SELECT l.id,l.user_id,l.book_id,l.rating,l.review_text,l.read_date,l.is_reread,l.contains_spoilers,l.likes_count,l.created_at,u.username
+		SELECT l.id,l.user_id,l.book_id,l.rating,l.review_text,l.read_date,l.is_reread,l.contains_spoilers,l.is_private,l.likes_count,l.created_at,u.username
 		FROM logs l JOIN users u ON u.id=l.user_id
 		WHERE l.book_id=$1
-		  AND COALESCE(u.privacy_settings->>'diary', 'private')='public'
+		  AND l.is_private = false
 		ORDER BY l.created_at DESC LIMIT 10
 	`, id)
 	if err != nil {
@@ -457,7 +456,7 @@ func (r *BookRepository) GetBookDetail(ctx context.Context, id string) (map[stri
 	for reviewRows.Next() {
 		var l models.Log
 		var username string
-		if err := reviewRows.Scan(&l.ID, &l.UserID, &l.BookID, &l.Rating, &l.ReviewText, &l.ReadDate, &l.IsReread, &l.ContainsSpoilers, &l.LikesCount, &l.CreatedAt, &username); err != nil {
+		if err := reviewRows.Scan(&l.ID, &l.UserID, &l.BookID, &l.Rating, &l.ReviewText, &l.ReadDate, &l.IsReread, &l.ContainsSpoilers, &l.IsPrivate, &l.LikesCount, &l.CreatedAt, &username); err != nil {
 			return nil, err
 		}
 		reviews = append(reviews, map[string]interface{}{"log": l, "username": username})
@@ -474,12 +473,12 @@ func (r *BookRepository) GetBookDetail(ctx context.Context, id string) (map[stri
 
 func (r *BookRepository) PopularWeek(ctx context.Context, limit int) ([]map[string]interface{}, error) {
 	rows, err := r.DB.Query(ctx, `
-		SELECT b.id,b.title,b.authors,b.cover_url,b.language,COALESCE(avg(l.rating),0) as avg_rating,count(l.id) as reads
+		SELECT b.id,b.title,b.authors,b.cover_url,b.language,
+		       COALESCE((SELECT avg(br.rating)::float8 FROM book_ratings br WHERE br.book_id = b.id), 0) AS avg_rating,
+		       count(DISTINCT brw.user_id)::int AS reads
 		FROM books b
-		JOIN logs l ON l.book_id=b.id
-		JOIN users u ON u.id=l.user_id
-		WHERE l.created_at >= now() - interval '7 days'
-		  AND COALESCE(u.privacy_settings->>'diary','private')='public'
+		JOIN book_ratings brw ON brw.book_id=b.id
+		WHERE brw.updated_at >= now() - interval '7 days'
 		GROUP BY b.id,b.title,b.authors,b.cover_url,b.language
 		ORDER BY reads DESC, avg_rating DESC
 		LIMIT $1

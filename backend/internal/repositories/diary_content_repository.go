@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -15,7 +17,8 @@ func scanPrivateNote(row rowScanner) (*models.PrivateNote, error) {
 	note := &models.PrivateNote{}
 	err := row.Scan(
 		&note.ID, &note.UserID, &note.BookID, &note.ReadingSessionID,
-		&note.NoteType, &note.PageNumber, &note.ImageURL, &note.ImageStoragePath,
+		&note.NoteType, &note.PageNumber, &note.Chapter, &note.ProgressPercent, &note.ContainsSpoilers,
+		&note.ImageURL, &note.ImageStoragePath,
 		&note.Visibility, &note.ShareSlug, &note.Content,
 		&note.IsPublished, &note.PublishedAt, &note.CreatedAt, &note.UpdatedAt,
 	)
@@ -25,7 +28,29 @@ func scanPrivateNote(row rowScanner) (*models.PrivateNote, error) {
 	return note, nil
 }
 
-const privateNoteColumns = `id,user_id,book_id,reading_session_id,note_type,page_number,image_url,image_storage_path,visibility,share_slug,content,is_published,published_at,created_at,updated_at`
+const privateNoteColumns = `id,user_id,book_id,reading_session_id,note_type,page_number,chapter,progress_percent,contains_spoilers,image_url,image_storage_path,visibility,share_slug,content,is_published,published_at,created_at,updated_at`
+
+func (r *DiaryRepository) computeProgressPercent(ctx context.Context, bookID, sessionID *string, pageNumber *int) *float64 {
+	if pageNumber == nil || *pageNumber < 0 {
+		return nil
+	}
+	var totalPages *int
+	if sessionID != nil && *sessionID != "" {
+		_ = r.DB.QueryRow(ctx, `
+			SELECT COALESCE(rs.total_pages, b.page_count)
+			FROM reading_sessions rs
+			LEFT JOIN books b ON b.id = rs.book_id
+			WHERE rs.id = $1
+		`, *sessionID).Scan(&totalPages)
+	} else if bookID != nil && *bookID != "" {
+		_ = r.DB.QueryRow(ctx, `SELECT page_count FROM books WHERE id = $1`, *bookID).Scan(&totalPages)
+	}
+	if totalPages == nil || *totalPages <= 0 {
+		return nil
+	}
+	pct := math.Round(math.Min(100, float64(*pageNumber)*100/float64(*totalPages))*100) / 100
+	return &pct
+}
 
 func (r *DiaryRepository) CreatePrivateNote(ctx context.Context, userID string, note models.PrivateNote) (*models.PrivateNote, error) {
 	if note.ReadingSessionID != nil {
@@ -46,22 +71,17 @@ func (r *DiaryRepository) CreatePrivateNote(ctx context.Context, userID string, 
 		visibility = "private"
 	}
 	isPublished := visibility != "private"
-	var publishedAt *string
-	if isPublished {
-		now := "now"
-		publishedAt = &now
-	}
 	var slug *string
 	if isPublished {
 		s := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		slug = &s
 	}
-	_ = publishedAt
+	pct := r.computeProgressPercent(ctx, note.BookID, note.ReadingSessionID, note.PageNumber)
 	return scanPrivateNote(r.DB.QueryRow(ctx, `
-		INSERT INTO private_notes (user_id,book_id,reading_session_id,note_type,page_number,visibility,share_slug,is_published,published_at,content)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 THEN now() ELSE NULL END,$9)
+		INSERT INTO private_notes (user_id,book_id,reading_session_id,note_type,page_number,chapter,progress_percent,contains_spoilers,visibility,share_slug,is_published,published_at,content)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,CASE WHEN $11 THEN now() ELSE NULL END,$12)
 		RETURNING `+privateNoteColumns,
-		userID, note.BookID, note.ReadingSessionID, noteType, note.PageNumber, visibility, slug, isPublished, strings.TrimSpace(note.Content),
+		userID, note.BookID, note.ReadingSessionID, noteType, note.PageNumber, note.Chapter, pct, note.ContainsSpoilers, visibility, slug, isPublished, strings.TrimSpace(note.Content),
 	))
 }
 
@@ -106,6 +126,71 @@ func (r *DiaryRepository) GetPrivateNoteBySlug(ctx context.Context, viewerID, sl
 	return r.hydrateNoteDetails(ctx, note, viewerID)
 }
 
+func buildNoteSpoilerWarning(chapter, pageNumber *int) string {
+	if chapter != nil && *chapter > 0 {
+		return fmt.Sprintf("Anotação protegida contra spoilers (conclua o capítulo %d para visualizar)", *chapter)
+	}
+	if pageNumber != nil && *pageNumber > 0 {
+		return fmt.Sprintf("Anotação protegida contra spoilers (alcance a página %d para visualizar)", *pageNumber)
+	}
+	return "Anotação protegida contra spoilers"
+}
+
+func (r *DiaryRepository) resolveNoteBookID(ctx context.Context, note *models.PrivateNote) string {
+	if note.BookID != nil && *note.BookID != "" {
+		return *note.BookID
+	}
+	if note.ReadingSessionID != nil && *note.ReadingSessionID != "" {
+		var bid string
+		if err := r.DB.QueryRow(ctx, `SELECT book_id FROM reading_sessions WHERE id=$1`, *note.ReadingSessionID).Scan(&bid); err == nil {
+			return bid
+		}
+	}
+	return ""
+}
+
+// isViewerBlockedBySpoiler aplica o fluxograma da Seção 7 (P0-06):
+// 1) Privacidade já foi verificada antes desta chamada.
+// 2) Autor sempre vê sua própria anotação.
+// 3) Visitantes sem progresso não veem conteúdo protegido.
+// 4) Para capítulo N, exige completed_chapter >= N (entrar no cap. 12 não equivale a concluir o cap. 12).
+// 5) Para página P, exige current_page >= P (ou obra concluída em shelves/reading_sessions).
+func (r *DiaryRepository) isViewerBlockedBySpoiler(ctx context.Context, viewerID, authorID, bookID string, chapter, pageNumber *int, containsSpoilers bool) bool {
+	if viewerID != "" && viewerID == authorID {
+		return false
+	}
+	hasPosition := (chapter != nil && *chapter > 0) || (pageNumber != nil && *pageNumber > 0)
+	if !hasPosition && !containsSpoilers {
+		return false
+	}
+	if viewerID == "" || bookID == "" {
+		return true
+	}
+	var hasFinished bool
+	_ = r.DB.QueryRow(ctx, `
+		SELECT EXISTS(SELECT 1 FROM shelves WHERE user_id=$1 AND book_id=$2 AND status IN ('read','rereading'))
+		    OR EXISTS(SELECT 1 FROM reading_sessions WHERE user_id=$1 AND book_id=$2 AND status IN ('read','rereading'))
+	`, viewerID, bookID).Scan(&hasFinished)
+	if hasFinished {
+		return false
+	}
+	var maxPage int
+	var maxCompletedChapter int
+	_ = r.DB.QueryRow(ctx, `
+		SELECT COALESCE(MAX(current_page), 0), COALESCE(MAX(completed_chapter), 0)
+		FROM reading_sessions
+		WHERE user_id=$1 AND book_id=$2
+	`, viewerID, bookID).Scan(&maxPage, &maxCompletedChapter)
+
+	if chapter != nil && *chapter > 0 {
+		return maxCompletedChapter < *chapter
+	}
+	if pageNumber != nil && *pageNumber > 0 {
+		return maxPage < *pageNumber
+	}
+	return containsSpoilers
+}
+
 func (r *DiaryRepository) hydrateNoteDetails(ctx context.Context, note *models.PrivateNote, viewerID string) (*models.PrivateNote, error) {
 	if err := r.DB.QueryRow(ctx, `SELECT username FROM users WHERE id=$1`, note.UserID).Scan(&note.Username); err != nil {
 		return nil, err
@@ -116,6 +201,16 @@ func (r *DiaryRepository) hydrateNoteDetails(ctx context.Context, note *models.P
 			(SELECT count(*)::int FROM note_comments WHERE note_id=$1 AND deleted_at IS NULL),
 			CASE WHEN $2 <> '' THEN EXISTS(SELECT 1 FROM note_likes WHERE note_id=$1 AND user_id=$2::uuid) ELSE false END
 	`, note.ID, viewerID).Scan(&note.LikesCount, &note.CommentsCount, &note.LikedByMe)
+
+	bookID := r.resolveNoteBookID(ctx, note)
+	if r.isViewerBlockedBySpoiler(ctx, viewerID, note.UserID, bookID, note.Chapter, note.PageNumber, note.ContainsSpoilers) {
+		note.SpoilerProtected = true
+		note.SpoilerWarning = buildNoteSpoilerWarning(note.Chapter, note.PageNumber)
+		note.Content = ""
+		note.ImageURL = nil
+		note.Quotes = nil
+		return note, nil
+	}
 
 	var err error
 	if note.UserID == viewerID {
@@ -190,7 +285,7 @@ func (r *DiaryRepository) ListPrivateNotes(ctx context.Context, userID, query st
 	return notes, rows.Err()
 }
 
-func (r *DiaryRepository) UpdatePrivateNote(ctx context.Context, userID, id, content string, noteType *string, pageNumber *int, visibility *string) (*models.PrivateNote, error) {
+func (r *DiaryRepository) UpdatePrivateNote(ctx context.Context, userID, id, content string, noteType *string, pageNumber *int, chapter *int, containsSpoilers *bool, visibility *string) (*models.PrivateNote, error) {
 	var slug *string
 	if visibility != nil && *visibility != "private" {
 		s := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -201,22 +296,24 @@ func (r *DiaryRepository) UpdatePrivateNote(ctx context.Context, userID, id, con
 		SET content=$3,
 			note_type=COALESCE($4, note_type),
 			page_number=COALESCE($5, page_number),
-			visibility=COALESCE($6, visibility),
-			is_published=CASE WHEN $6 IS NULL THEN is_published ELSE ($6 <> 'private') END,
+			chapter=COALESCE($6, chapter),
+			contains_spoilers=COALESCE($7, contains_spoilers),
+			visibility=COALESCE($8, visibility),
+			is_published=CASE WHEN $8 IS NULL THEN is_published ELSE ($8 <> 'private') END,
 			published_at=CASE
-				WHEN $6 IS NULL THEN published_at
-				WHEN $6 <> 'private' THEN COALESCE(published_at, now())
+				WHEN $8 IS NULL THEN published_at
+				WHEN $8 <> 'private' THEN COALESCE(published_at, now())
 				ELSE NULL
 			END,
 			share_slug=CASE
-				WHEN $6 IS NULL THEN share_slug
-				WHEN $6 <> 'private' THEN COALESCE(share_slug, $7)
+				WHEN $8 IS NULL THEN share_slug
+				WHEN $8 <> 'private' THEN COALESCE(share_slug, $9)
 				ELSE share_slug
 			END,
 			updated_at=now()
 		WHERE id=$1 AND user_id=$2
 		RETURNING `+privateNoteColumns,
-		id, userID, strings.TrimSpace(content), noteType, pageNumber, visibility, slug,
+		id, userID, strings.TrimSpace(content), noteType, pageNumber, chapter, containsSpoilers, visibility, slug,
 	))
 }
 
@@ -318,7 +415,8 @@ func (r *DiaryRepository) AddNoteComment(ctx context.Context, userID, noteID, co
 }
 
 func (r *DiaryRepository) ListNoteComments(ctx context.Context, viewerID, noteID string) ([]models.NoteComment, error) {
-	if _, err := r.GetPrivateNote(ctx, viewerID, noteID); err != nil {
+	note, err := r.GetPrivateNote(ctx, viewerID, noteID)
+	if err != nil {
 		return nil, err
 	}
 	rows, err := r.DB.Query(ctx, `
@@ -332,11 +430,17 @@ func (r *DiaryRepository) ListNoteComments(ctx context.Context, viewerID, noteID
 		return nil, err
 	}
 	defer rows.Close()
+	bookID := r.resolveNoteBookID(ctx, note)
 	out := []models.NoteComment{}
 	for rows.Next() {
 		var c models.NoteComment
 		if err := rows.Scan(&c.ID, &c.NoteID, &c.UserID, &c.Username, &c.Content, &c.HasSpoiler, &c.CreatedAt); err != nil {
 			return nil, err
+		}
+		if note.SpoilerProtected || (c.HasSpoiler && r.isViewerBlockedBySpoiler(ctx, viewerID, c.UserID, bookID, note.Chapter, note.PageNumber, true)) {
+			c.Content = ""
+			c.SpoilerProtected = true
+			c.SpoilerWarning = "Resposta ocultada para proteger contra spoilers"
 		}
 		out = append(out, c)
 	}

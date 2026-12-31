@@ -33,7 +33,7 @@ func (s *DiaryService) WithStorage(storage *SupabaseStorageService) *DiaryServic
 
 func validSessionStatus(status string) bool {
 	switch status {
-	case "want_to_read", "reading", "read", "abandoned":
+	case "want_to_read", "reading", "paused", "read", "abandoned", "rereading":
 		return true
 	default:
 		return false
@@ -59,13 +59,19 @@ func (s *DiaryService) sessionFromRequest(req dto.ReadingSessionRequest) (models
 		req.Status = "reading"
 	}
 	if !validSessionStatus(req.Status) {
-		return models.ReadingSession{}, fmt.Errorf("%w: status deve ser want_to_read, reading, read ou abandoned", ErrInvalidReadingData)
+		return models.ReadingSession{}, fmt.Errorf("%w: status deve ser want_to_read, reading, paused, read, abandoned ou rereading", ErrInvalidReadingData)
 	}
 	if req.CurrentPage < 0 {
 		return models.ReadingSession{}, fmt.Errorf("%w: currentPage não pode ser negativo", ErrInvalidReadingData)
 	}
 	if req.TotalPages != nil && (*req.TotalPages <= 0 || req.CurrentPage > *req.TotalPages) {
 		return models.ReadingSession{}, fmt.Errorf("%w: totalPages deve ser positivo e maior ou igual a currentPage", ErrInvalidReadingData)
+	}
+	if req.CurrentChapter != nil && *req.CurrentChapter < 0 {
+		return models.ReadingSession{}, fmt.Errorf("%w: currentChapter não pode ser negativo", ErrInvalidReadingData)
+	}
+	if req.CompletedChapter != nil && *req.CompletedChapter < 0 {
+		return models.ReadingSession{}, fmt.Errorf("%w: completedChapter não pode ser negativo", ErrInvalidReadingData)
 	}
 	startedAt, err := parseDateField(req.StartedAt, "startedAt")
 	if err != nil {
@@ -78,7 +84,7 @@ func (s *DiaryService) sessionFromRequest(req dto.ReadingSessionRequest) (models
 	if startedAt != nil && finishedAt != nil && finishedAt.Before(*startedAt) {
 		return models.ReadingSession{}, fmt.Errorf("%w: finishedAt não pode anteceder startedAt", ErrInvalidReadingData)
 	}
-	if req.Status == "reading" && startedAt == nil {
+	if (req.Status == "reading" || req.Status == "rereading") && startedAt == nil {
 		today := time.Now().UTC().Truncate(24 * time.Hour)
 		startedAt = &today
 	}
@@ -86,9 +92,11 @@ func (s *DiaryService) sessionFromRequest(req dto.ReadingSessionRequest) (models
 		today := time.Now().UTC().Truncate(24 * time.Hour)
 		finishedAt = &today
 	}
+	isReread := req.IsReread || req.Status == "rereading"
 	return models.ReadingSession{
 		BookID: req.BookID, Status: req.Status, CurrentPage: req.CurrentPage,
-		TotalPages: req.TotalPages, StartedAt: startedAt, FinishedAt: finishedAt, IsReread: req.IsReread,
+		TotalPages: req.TotalPages, CurrentChapter: req.CurrentChapter, CompletedChapter: req.CompletedChapter,
+		StartedAt: startedAt, FinishedAt: finishedAt, IsReread: isReread,
 	}, nil
 }
 
@@ -129,7 +137,7 @@ func (s *DiaryService) DeleteReadingSession(ctx context.Context, userID, id stri
 
 func (s *DiaryService) SetReadingStatus(ctx context.Context, userID, id, status string) (*models.ReadingSession, error) {
 	if !validSessionStatus(status) {
-		return nil, fmt.Errorf("%w: status deve ser want_to_read, reading, read ou abandoned", ErrInvalidReadingData)
+		return nil, fmt.Errorf("%w: status deve ser want_to_read, reading, paused, read, abandoned ou rereading", ErrInvalidReadingData)
 	}
 	return s.repo.UpdateReadingStatus(ctx, userID, id, status)
 }
@@ -137,6 +145,12 @@ func (s *DiaryService) SetReadingStatus(ctx context.Context, userID, id, status 
 func (s *DiaryService) RecordProgress(ctx context.Context, userID, sessionID string, req dto.ReadingProgressRequest) (*models.ReadingProgress, error) {
 	if req.CurrentPage < 0 || req.PagesRead <= 0 {
 		return nil, fmt.Errorf("%w: currentPage não pode ser negativo e pagesRead deve ser positivo", ErrInvalidReadingData)
+	}
+	if req.CurrentChapter != nil && *req.CurrentChapter < 0 {
+		return nil, fmt.Errorf("%w: currentChapter não pode ser negativo", ErrInvalidReadingData)
+	}
+	if req.CompletedChapter != nil && *req.CompletedChapter < 0 {
+		return nil, fmt.Errorf("%w: completedChapter não pode ser negativo", ErrInvalidReadingData)
 	}
 	progressDate, err := time.Parse("2006-01-02", req.Date)
 	if err != nil {
@@ -146,7 +160,8 @@ func (s *DiaryService) RecordProgress(ctx context.Context, userID, sessionID str
 		return nil, fmt.Errorf("%w: note excede 500 caracteres", ErrInvalidReadingData)
 	}
 	return s.repo.AddReadingProgress(ctx, userID, sessionID, models.ReadingProgress{
-		ProgressDate: progressDate, CurrentPage: req.CurrentPage, PagesRead: req.PagesRead, Note: req.Note,
+		ProgressDate: progressDate, CurrentPage: req.CurrentPage, PagesRead: req.PagesRead,
+		CurrentChapter: req.CurrentChapter, CompletedChapter: req.CompletedChapter, Note: req.Note,
 	})
 }
 
@@ -196,9 +211,13 @@ func (s *DiaryService) CreateNote(ctx context.Context, userID string, req dto.Pr
 	if req.PageNumber != nil && *req.PageNumber < 0 {
 		return nil, fmt.Errorf("%w: pageNumber não pode ser negativo", ErrInvalidDiaryData)
 	}
+	if req.Chapter != nil && *req.Chapter < 0 {
+		return nil, fmt.Errorf("%w: chapter não pode ser negativo", ErrInvalidDiaryData)
+	}
 	return s.repo.CreatePrivateNote(ctx, userID, models.PrivateNote{
 		BookID: req.BookID, ReadingSessionID: req.ReadingSessionID,
-		NoteType: noteType, PageNumber: req.PageNumber, Visibility: visibility, Content: req.Content,
+		NoteType: noteType, PageNumber: req.PageNumber, Chapter: req.Chapter,
+		ContainsSpoilers: req.ContainsSpoilers, Visibility: visibility, Content: req.Content,
 	})
 }
 
@@ -231,7 +250,10 @@ func (s *DiaryService) UpdateNoteFull(ctx context.Context, userID, id string, re
 	if req.PageNumber != nil && *req.PageNumber < 0 {
 		return nil, fmt.Errorf("%w: pageNumber não pode ser negativo", ErrInvalidDiaryData)
 	}
-	return s.repo.UpdatePrivateNote(ctx, userID, id, req.Content, req.NoteType, req.PageNumber, req.Visibility)
+	if req.Chapter != nil && *req.Chapter < 0 {
+		return nil, fmt.Errorf("%w: chapter não pode ser negativo", ErrInvalidDiaryData)
+	}
+	return s.repo.UpdatePrivateNote(ctx, userID, id, req.Content, req.NoteType, req.PageNumber, req.Chapter, req.ContainsSpoilers, req.Visibility)
 }
 
 func (s *DiaryService) UploadNoteImage(ctx context.Context, userID, noteID, contentType string, data []byte) (*models.PrivateNote, error) {

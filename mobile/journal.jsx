@@ -6,8 +6,10 @@ import { request, getBookEditions, selectShelfEdition } from "./client";
 const codes = {
   "Quero ler": "tbr",
   Lendo: "reading",
+  Pausado: "paused",
   Lido: "read",
   Abandonado: "abandoned",
+  Relendo: "rereading",
 };
 import {
   toggle,
@@ -79,7 +81,12 @@ export function useJournal({
     [filter, F] = useState("Quero ler"),
     [name, N] = useState(""),
     [note, write] = useState(""),
+    [noteChapter, setNoteChapter] = useState(""),
+    [notePublic, setNotePublic] = useState(false),
+    [noteBusy, setNoteBusy] = useState(false),
+    [noteErr, setNoteErr] = useState(""),
     [num, number] = useState(""),
+    [sessionDate, setSessionDate] = useState(() => day(Date.now())),
     [form, change] = useState({}),
     [start, startAt] = useState(0),
     [elapsed, time] = useState(0),
@@ -179,15 +186,20 @@ export function useJournal({
     tab("Estante");
     F("Quero ler");
     write("");
+    setNoteChapter("");
+    setNotePublic(false);
+    setNoteErr("");
     N("");
     change({});
     number("");
+    setSessionDate(day(Date.now()));
   }, [user]);
   useEffect(() => {
     if (page !== "Sessão de leitura") {
       startAt(0);
       time(0);
       number("");
+      setSessionDate(day(Date.now()));
     }
   }, [page]);
   useEffect(() => {
@@ -484,8 +496,41 @@ export function useJournal({
   const seconds = Math.floor(
     (elapsed + (start ? Math.max(0, now - start) : 0)) / 1000,
   );
-  function finish(n) {
+  function finish(n, targetDate = day(Date.now())) {
     const b = s.now;
+    const todayIso = day(Date.now());
+    const dateKey = targetDate && targetDate <= todayIso ? targetDate : todayIso;
+    const isRetro = dateKey < todayIso;
+    if (isRetro) {
+      if (!Number.isFinite(n) || n <= 0 || (b.pageCount && n > b.pageCount)) {
+        alert("Informe uma página válida dentro do total do livro.");
+        return;
+      }
+      const retroTime = new Date(dateKey + "T12:00:00").getTime();
+      const withoutSameDay = events.filter(
+        (e) => !(e.book?.id === b.id && e.delta && day(e.time) === dateKey),
+      );
+      const nextPos = Math.max(s.position, n);
+      if (
+        save({
+          position: nextPos,
+          pos: { ...pos, [b.id]: nextPos },
+          events: [
+            {
+              book: b,
+              what: "Registro retroativo · Página " + n,
+              time: retroTime,
+              delta: n,
+              retroactive: true,
+              seconds,
+            },
+            ...withoutSameDay,
+          ].sort((a, bItem) => bItem.time - a.time),
+        })
+      )
+        stackSet(["Início"]);
+      return;
+    }
     try {
       const update = progress(s, n),
         delta = n - s.position,
@@ -604,38 +649,98 @@ export function useJournal({
       </section>
     );
   }
-  const noteBox = (b) => (
-    <>
-      <h3>Anotações privadas</h3>
-      <textarea
-        value={note}
-        onChange={(e) => write(e.target.value)}
-        placeholder="Escreva uma nota"
-      />
-      <button
-        className="primary"
-        disabled={!note.trim()}
-        onClick={() => {
-          save({
-            notes: [
-              {
-                book: b,
-                time: Date.now(),
-                page: s.now?.id === b.id ? s.position : pos[b.id],
-                body: note.trim(),
-              },
-              ...notes,
-            ],
-            events: log(b, "Anotação privada"),
+  const noteBox = (b) => {
+    const canShareNote = !!user && !b.id.startsWith("demo-");
+    const saveNote = async () => {
+      if (!note.trim() || noteBusy) return;
+      const pageNum = s.now?.id === b.id ? s.position : pos[b.id];
+      const chapNum = noteChapter.trim() ? Number(noteChapter.trim()) : null;
+      const isPub = canShareNote && notePublic;
+      setNoteErr("");
+      if (canShareNote) {
+        setNoteBusy(true);
+        try {
+          await request("/notes/", {
+            method: "POST",
+            body: JSON.stringify({
+              bookId: b.id,
+              content: note.trim(),
+              pageNumber: pageNum > 0 ? pageNum : null,
+              chapter: chapNum && chapNum > 0 ? chapNum : null,
+              visibility: isPub ? "public" : "private",
+              containsSpoilers: isPub && (Boolean(chapNum) || Boolean(pageNum)),
+            }),
           });
-          write("");
-        }}
-      >
-        Salvar anotação
-      </button>
-      {notes.filter((n) => n.book.id === b.id).map(card)}
-    </>
-  );
+        } catch (e) {
+          setNoteErr(e.message || "Não foi possível salvar a anotação.");
+          setNoteBusy(false);
+          return;
+        } finally {
+          setNoteBusy(false);
+        }
+      }
+      save({
+        notes: [
+          {
+            book: b,
+            time: Date.now(),
+            page: pageNum,
+            chapter: chapNum || undefined,
+            visibility: isPub ? "public" : "private",
+            body: note.trim(),
+          },
+          ...notes,
+        ],
+        events: log(
+          b,
+          (isPub ? "Anotação pública" : "Anotação privada") +
+            (chapNum ? " · Cap. " + chapNum : ""),
+        ),
+      });
+      write("");
+      setNoteChapter("");
+      setNotePublic(false);
+    };
+    return (
+      <>
+        <h3>Anotações</h3>
+        <textarea
+          value={note}
+          onChange={(e) => write(e.target.value)}
+          placeholder="Escreva uma nota"
+        />
+        <input
+          inputMode="numeric"
+          aria-label="Capítulo (opcional)"
+          value={noteChapter}
+          onChange={(e) => setNoteChapter(e.target.value.replace(/[^0-9]/g, ""))}
+          placeholder="Capítulo (opcional)"
+        />
+        {canShareNote && (
+          <label className="horizontal" style={{ gap: 8 }}>
+            <input
+              type="checkbox"
+              style={{ width: "auto" }}
+              checked={notePublic}
+              onChange={(e) => setNotePublic(e.target.checked)}
+            />
+            <small>
+              Compartilhar publicamente (protegida contra spoilers pelo progresso)
+            </small>
+          </label>
+        )}
+        {noteErr && <small role="alert">{noteErr}</small>}
+        <button
+          className="primary"
+          disabled={!note.trim() || noteBusy}
+          onClick={saveNote}
+        >
+          {noteBusy ? "Salvando…" : "Salvar anotação"}
+        </button>
+        {notes.filter((n) => n.book.id === b.id).map(card)}
+      </>
+    );
+  };
   const create = (b) => (
     <>
       <input
@@ -722,6 +827,16 @@ export function useJournal({
           {book(s.now)}
           <section style={{ textAlign: "center" }}>
             <small>Página atual · {s.position}</small>
+            <label style={{ display: "grid", gap: 6, textAlign: "left" }}>
+              <small>Data da leitura</small>
+              <input
+                type="date"
+                aria-label="Data da leitura"
+                max={day(Date.now())}
+                value={sessionDate}
+                onChange={(e) => setSessionDate(e.target.value || day(Date.now()))}
+              />
+            </label>
             <input
               inputMode="numeric"
               aria-label="Página alcançada"
@@ -738,7 +853,7 @@ export function useJournal({
                     number(
                       String(
                         Math.max(
-                          s.position,
+                          sessionDate < day(Date.now()) ? 1 : s.position,
                           Math.min(
                             s.now.pageCount || Infinity,
                             Number(num || s.position) + n,
@@ -769,7 +884,10 @@ export function useJournal({
               {start ? "Pausar" : "Iniciar"} cronômetro
             </button>
           </section>
-          <button className="primary" onClick={() => finish(Number(num))}>
+          <button
+            className="primary"
+            onClick={() => finish(Number(num), sessionDate)}
+          >
             Salvar sessão
           </button>
           {noteBox(s.now)}
@@ -817,15 +935,14 @@ export function useJournal({
             ) || 0,
         ),
         count = Number(stats.ratingsCount) || bins.reduce((a, n) => a + n, 0),
-        bars = Array.from(
-          { length: 5 },
-          (_, i) => bins[2 * i] + bins[2 * i + 1],
-        ),
-        high = Math.max(1, ...bars),
+        high = Math.max(1, ...bins),
         fav = favorite.some((x) => x.id === b.id),
         reviews = (data?.reviews || [])
-          .filter((r) => r.reviewText)
-          .sort((a, b) => b.likesCount - a.likesCount);
+          .map((r) =>
+            r?.log ? { ...r.log, username: r.username || r.log.username } : r,
+          )
+          .filter((r) => r?.reviewText)
+          .sort((a, b) => (b.likesCount || 0) - (a.likesCount || 0));
       return wrap(
         <>
           <div className="hero">
@@ -853,19 +970,22 @@ export function useJournal({
               <div
                 className="distribution"
                 role="img"
-                aria-label="Distribuição das avaliações de uma a cinco estrelas"
+                aria-label="Distribuição das avaliações em dez faixas de meia a cinco estrelas"
               >
-                {bars.map((n, i) => (
-                  <div key={i}>
-                    <i
-                      style={{
-                        height: n ? Math.max(3, (68 * n) / high) : 3,
-                        background: n ? c.verde : c.linha,
-                      }}
-                    />
-                    <b>{i + 1}</b>
-                  </div>
-                ))}
+                {bins.map((n, i) => {
+                  const val = (i + 1) / 2;
+                  return (
+                    <div key={i}>
+                      <i
+                        style={{
+                          height: n ? Math.max(3, (68 * n) / high) : 3,
+                          background: n ? c.verde : c.linha,
+                        }}
+                      />
+                      <b>{Number.isInteger(val) ? val : ""}</b>
+                    </div>
+                  );
+                })}
               </div>
               <div className="mean">
                 <h2>{average ? average.toFixed(1).replace(".", ",") : "—"}</h2>

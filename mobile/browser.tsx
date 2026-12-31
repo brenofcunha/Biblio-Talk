@@ -961,7 +961,9 @@ function Lume() {
         {!!status && text(status)}
         {posts.map((post, i) => {
           const b = post.book || {},
+            serverProtected = Boolean(post.spoilerProtected),
             hidden =
+              !serverProtected &&
               ((post.containsSpoilers && !s.revealSpoilers) ||
                 (post.source === "note" && !s.revealNotes)) &&
               !shown.includes(post.id);
@@ -998,6 +1000,7 @@ function Lume() {
                     13,
                   )}
                   {!hidden &&
+                    !serverProtected &&
                     !!post.rating &&
                     text(
                       "★ " + String(post.rating).replace(".", ",") + " / 5",
@@ -1006,14 +1009,21 @@ function Lume() {
                     )}
                 </View>
               </Pressable>
-              {hidden
-                ? btn(
-                    "Revelar possível spoiler",
-                    () => Show((old) => [...old, post.id]),
-                    true,
+              {serverProtected
+                ? text(
+                    post.spoilerWarning ||
+                      "Anotação protegida contra spoilers até você avançar na leitura.",
+                    14,
+                    c.suave,
                   )
-                : !!post.reviewText && text(post.reviewText, 16, c.texto)}
-              {!hidden && (
+                : hidden
+                  ? btn(
+                      "Revelar possível spoiler",
+                      () => Show((old) => [...old, post.id]),
+                      true,
+                    )
+                  : !!post.reviewText && text(post.reviewText, 16, c.texto)}
+              {!hidden && !serverProtected && (
                 <Actions
                   {...{ user, post, c, text, btn, input }}
                   revealSpoilers={s.revealSpoilers}
@@ -1588,8 +1598,8 @@ function Lume() {
           if (publicly && !draft.body.trim())
             return Alert.alert("Escreva sua resenha antes de publicar.");
           const accountKey = key;
-          const result = { ...draft };
-          if (publicly) {
+          const result = { ...draft, isPrivate: !publicly };
+          if (canPublish) {
             publishing.current = true;
             sendState(true);
             try {
@@ -1602,8 +1612,9 @@ function Lume() {
                   body: JSON.stringify({
                     bookId: current.id,
                     rating: draft.rating,
-                    reviewText: draft.body.trim(),
+                    reviewText: draft.body.trim() || null,
                     containsSpoilers: !!draft.containsSpoilers,
+                    isPrivate: !publicly,
                     isReread: j.status(current) === "Relendo",
                     liked: false,
                   }),
@@ -1621,17 +1632,27 @@ function Lume() {
           }
           if (
             save({
-              events: j.log(current, "Resenha · " + draft.rating + " ★", {
-                body: draft.body,
-                containsSpoilers: !!draft.containsSpoilers,
-              }),
+              events: j.log(
+                current,
+                (publicly ? "Resenha · " : "Nota privada · ") +
+                  draft.rating +
+                  " ★",
+                {
+                  body: draft.body,
+                  containsSpoilers: !!draft.containsSpoilers,
+                },
+              ),
               reviews: { ...s.reviews, [current.id]: result },
             })
           ) {
             selectReview(null);
             back();
             Alert.alert(
-              publicly ? "Resenha publicada" : "Resenha salva no diário",
+              publicly
+                ? "Resenha publicada"
+                : canPublish
+                  ? "Nota privada salva (entra na média sem expor seu nome)"
+                  : "Resenha salva no diário",
             );
           }
         };
