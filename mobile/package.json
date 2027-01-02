@@ -1,7 +1,7 @@
 {
   "name": "lume-mobile",
   "license": "0BSD",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "main": "index.ts",
   "dependencies": {
     "@expo-google-fonts/fraunces": "^0.4.3",
@@ -29,8 +29,8 @@
   },
   "scripts": {
     "start": "node bundle.cjs && expo start",
-    "android": "expo start --android",
-    "ios": "expo start --ios",
+    "android": "node bundle.cjs && expo start --android",
+    "ios": "node bundle.cjs && expo start --ios",
     "check": "tsc --noEmit",
     "test": "node --test model.test.mjs",
     "postinstall": "node bundle.cjs"

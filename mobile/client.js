@@ -5,9 +5,19 @@ const SESSION_HINT_KEY = "lume.session.active";
 let token = "";
 let refreshInFlight = null;
 
+function getHintStore() {
+  if (typeof window === "undefined") return null;
+  if (window.deviceStore) return window.deviceStore;
+  try {
+    return window.localStorage || null;
+  } catch {
+    return null;
+  }
+}
+
 function hasSessionHint() {
   try {
-    return typeof window !== "undefined" && window.localStorage?.getItem(SESSION_HINT_KEY) === "1";
+    return getHintStore()?.getItem(SESSION_HINT_KEY) === "1";
   } catch {
     return false;
   }
@@ -15,15 +25,16 @@ function hasSessionHint() {
 
 function setSessionHint(active) {
   try {
-    if (typeof window === "undefined" || !window.localStorage) return;
-    if (active) window.localStorage.setItem(SESSION_HINT_KEY, "1");
-    else window.localStorage.removeItem(SESSION_HINT_KEY);
+    const store = getHintStore();
+    if (!store) return;
+    if (active) store.setItem(SESSION_HINT_KEY, "1");
+    else if (typeof store.removeItem === "function")
+      store.removeItem(SESSION_HINT_KEY);
+    else store.setItem(SESSION_HINT_KEY, "0");
   } catch {}
 }
 
 async function tryRefresh() {
-  if (typeof window !== "undefined" && "ReactNativeWebView" in window)
-    return null;
   if (refreshInFlight) return refreshInFlight;
   refreshInFlight = (async () => {
     try {

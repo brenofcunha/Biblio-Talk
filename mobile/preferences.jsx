@@ -49,12 +49,18 @@ function Switch({ label, value, change }) {
   );
 }
 function download(data) {
+  const filename = "Lume-" + new Date().toISOString().slice(0, 10) + ".json";
+  const content = JSON.stringify(data, null, 2);
+  if (typeof window !== "undefined" && window.lumeNative?.share) {
+    window.lumeNative.share({ title: filename, message: content });
+    return;
+  }
   const a = document.createElement("a");
   const url = URL.createObjectURL(
-    new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }),
+    new Blob([content], { type: "application/json" }),
   );
   a.href = url;
-  a.download = "Lume-" + new Date().toISOString().slice(0, 10) + ".json";
+  a.download = filename;
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
@@ -675,14 +681,21 @@ export function SettingsPage({
             disabled={busy || details.trim().length < 5}
             onClick={() =>
               run(async () => {
+                const rawHref =
+                  typeof window !== "undefined" ? window.location?.href || "" : "";
+                const pageUrl = /^https?:\/\//i.test(rawHref)
+                  ? rawHref
+                  : "app://lume/" + encodeURIComponent(page || "ajuda");
                 await request("/bugs", {
                   method: "POST",
                   body: JSON.stringify({
                     category: "other",
                     description: details.trim(),
-                    page_url:
-                      typeof window !== "undefined" ? window.location.href : "",
-                    app_version: "0.2.0",
+                    page_url: pageUrl,
+                    app_version:
+                      (typeof window !== "undefined" &&
+                        window.lumeNative?.appVersion) ||
+                      "0.2.0",
                     user_agent:
                       typeof navigator !== "undefined"
                         ? navigator.userAgent

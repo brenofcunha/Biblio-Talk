@@ -5,6 +5,7 @@ declare global {
     deviceStore: {
       getItem(key: string): string | null;
       setItem(key: string, value: string): void;
+      removeItem?(key: string): void;
     };
   }
 }
@@ -30,6 +31,13 @@ window.deviceStore = {
     } catch {
       memoryFallback.set(key, value);
       throw new Error("storage unavailable");
+    }
+  },
+  removeItem(key: string) {
+    try {
+      window.localStorage.removeItem(key);
+    } catch {
+      memoryFallback.delete(key);
     }
   },
 };

@@ -842,10 +842,18 @@ export function useJournal({
     );
   };
   async function copyListLink(listId) {
-    const url =
-      (typeof window !== "undefined" ? window.location.origin : "") +
-      "/lists/" +
-      encodeURIComponent(listId);
+    const rawOrigin =
+      typeof window !== "undefined" ? window.location?.origin || "" : "";
+    const origin = /^https?:\/\//i.test(rawOrigin)
+      ? rawOrigin
+      : (typeof window !== "undefined" && window.lumeNative?.webOrigin) ||
+        "https://biblio-talk.vercel.app";
+    const url = origin + "/lists/" + encodeURIComponent(listId);
+    if (typeof window !== "undefined" && window.lumeNative?.share) {
+      window.lumeNative.share({ title: "Lista no Lume", message: url, url });
+      if (notify) notify("Compartilhando link da lista…");
+      return;
+    }
     try {
       await navigator?.clipboard?.writeText(url);
       if (notify) notify("Link da lista copiado!");

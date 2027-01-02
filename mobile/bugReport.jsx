@@ -12,7 +12,7 @@ export const BUG_CATEGORIES = [
 
 const APP_VERSION = "0.2.0";
 
-export function BugReportModal({ open, onClose, onSuccess, c }) {
+export function BugReportModal({ open, onClose, onSuccess, c, screenName }) {
   const [category, setCategory] = useState("ui");
   const [description, setDescription] = useState("");
   const [busy, setBusy] = useState(false);
@@ -45,10 +45,16 @@ export function BugReportModal({ open, onClose, onSuccess, c }) {
     setBusy(true);
     setError("");
     try {
-      const pageUrl =
+      const rawHref =
         typeof window !== "undefined" && window.location
           ? window.location.href
           : "";
+      const pageUrl = /^https?:\/\//i.test(rawHref)
+        ? rawHref
+        : "app://lume/" + encodeURIComponent(screenName || "inicio");
+      const appVersion =
+        (typeof window !== "undefined" && window.lumeNative?.appVersion) ||
+        APP_VERSION;
       const userAgent =
         typeof navigator !== "undefined" && navigator.userAgent
           ? navigator.userAgent
@@ -59,7 +65,7 @@ export function BugReportModal({ open, onClose, onSuccess, c }) {
           category,
           description: trimmed,
           page_url: pageUrl,
-          app_version: APP_VERSION,
+          app_version: appVersion,
           user_agent: userAgent,
         }),
       });

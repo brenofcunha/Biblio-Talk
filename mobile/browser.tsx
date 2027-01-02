@@ -38,8 +38,17 @@ const Storage = {
 };
 const Alert = {
   alert: (title, body, actions) => {
+    const confirmAction = actions?.at(-1)?.onPress;
+    if (typeof window !== "undefined" && (window as any).lumeNative?.alert) {
+      (window as any).lumeNative.alert(
+        title,
+        body,
+        actions ? confirmAction : undefined,
+      );
+      return;
+    }
     if (!actions) window.alert(title);
-    else if (confirm(title + " " + body)) actions.at(-1).onPress();
+    else if (confirm(title + " " + body)) confirmAction?.();
   },
 };
 import {
@@ -623,6 +632,11 @@ function Lume() {
   const scheme = useColorScheme();
   const dark = s.theme === "auto" ? scheme === "dark" : s.theme === "dark";
   const c = dark ? colors.escuro : colors.claro;
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      (window as any).lumeNative?.setTheme?.(dark, c.fundo);
+    }
+  }, [dark, c.fundo]);
   const readerStyle = {
     "--ink": c.texto,
     "--sub": c.suave,
@@ -2051,10 +2065,26 @@ function Lume() {
         };
         const copyShareLink = async () => {
           if (!list?.id) return;
-          const url =
-            (typeof window !== "undefined" ? window.location.origin : "") +
-            "/lists/" +
-            encodeURIComponent(list.id);
+          const rawOrigin =
+            typeof window !== "undefined" ? window.location?.origin || "" : "";
+          const origin = /^https?:\/\//i.test(rawOrigin)
+            ? rawOrigin
+            : (typeof window !== "undefined" &&
+                (window as any).lumeNative?.webOrigin) ||
+              "https://biblio-talk.vercel.app";
+          const url = origin + "/lists/" + encodeURIComponent(list.id);
+          if (
+            typeof window !== "undefined" &&
+            (window as any).lumeNative?.share
+          ) {
+            (window as any).lumeNative.share({
+              title: list.name || "Lista no Lume",
+              message: url,
+              url,
+            });
+            notify("Compartilhando link da lista…");
+            return;
+          }
           try {
             await navigator?.clipboard?.writeText(url);
             notify("Link da lista copiado!");
@@ -2858,6 +2888,7 @@ function Lume() {
         onClose={() => setBugModalOpen(false)}
         onSuccess={(message) => notify(message, "success")}
         c={c}
+        screenName={page}
       />
       <ToastBanner toast={toast} onDismiss={() => setToast(null)} c={c} />
     </SafeAreaView>
